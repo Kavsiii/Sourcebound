@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { FileText, FileType2, FileCode2, Trash2, Files } from "lucide-react";
+import { FileText, FileType2, FileCode2, Scale, Trash2, Files } from "lucide-react";
 import { toast } from "sonner";
 import {
   deleteDocument,
@@ -33,6 +33,7 @@ const TYPE_ICON: Record<SourceType, typeof FileText> = {
   pdf: FileText,
   docx: FileType2,
   text: FileCode2,
+  regulation: Scale, // never listed (filtered server-side); keeps the map total
 };
 
 export function DocumentsPanel() {
@@ -120,11 +121,33 @@ export function DocumentsPanel() {
                         </TooltipContent>
                       </Tooltip>
                     )}
-                    <div className="mt-1 flex items-center gap-2">
+                    <div className="mt-1 flex flex-wrap items-center gap-2">
                       <Badge variant="secondary">
                         {d.pages} {unit}
                       </Badge>
                       <Badge variant="secondary">{d.chunks} chunks</Badge>
+                      {(() => {
+                        const linked = d.cited_clauses?.length ?? 0;
+                        const missing = d.unresolved_clauses ?? [];
+                        const total = linked + missing.length;
+                        if (!total) return null;
+                        return (
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <span>
+                                <Badge variant="secondary">
+                                  Cites {total} clauses · {linked} linked
+                                </Badge>
+                              </span>
+                            </TooltipTrigger>
+                            <TooltipContent side="right" className="max-w-64">
+                              {missing.length
+                                ? `Not in library: ${missing.join(", ")}`
+                                : "All cited clauses are in the FAR/DFARS library."}
+                            </TooltipContent>
+                          </Tooltip>
+                        );
+                      })()}
                     </div>
                   </div>
                   <button

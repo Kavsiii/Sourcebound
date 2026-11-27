@@ -2,7 +2,14 @@
 // In dev, Vite proxies /api -> http://localhost:8000 (see vite.config.ts).
 const BASE = import.meta.env.VITE_API_BASE ?? "/api";
 
-export type SourceType = "pdf" | "docx" | "text";
+export type SourceType = "pdf" | "docx" | "text" | "regulation";
+
+export interface CitedClause {
+  clause: string;
+  doc_id: string;
+  title: string;
+  cited_date: string | null;
+}
 
 export interface DocumentInfo {
   doc_id: string;
@@ -12,6 +19,8 @@ export interface DocumentInfo {
   source_type: SourceType;
   summary: string | null;
   suggested_questions: string[];
+  cited_clauses?: CitedClause[];
+  unresolved_clauses?: string[];
 }
 
 export interface Citation {
@@ -23,6 +32,7 @@ export interface Citation {
   snippet: string;
   score: number;
   source_type: SourceType;
+  version_note?: string | null;
 }
 
 export interface Source {

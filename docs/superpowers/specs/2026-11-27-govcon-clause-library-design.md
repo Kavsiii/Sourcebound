@@ -24,6 +24,14 @@ repair-shop TSBs (OEM manual licensing), insurance wordings, construction specs
 (Procore/Autodesk/Trunk Tools), building codes (ICC litigation risk), security
 questionnaires, HOA docs, tax research, FDA/QMS (all crowded).
 
+Also considered (2026-11-27): **India GST / income-tax notice decoder.** Strongest
+founder-market fit and a timely hook (Income-tax Act 2025 renumbering, live since
+1 Apr 2026), and the clause-expansion design ports ~1:1. Deferred because of: free
+government competitor (Kar Saathi), low per-user willingness to pay, unauthorized-
+practice-of-law risk, scattered PDF-only data with conflicting old↔new section
+mappings, and PII-laden notices (DPDP Act) for the eval set. Revisit after GovCon v1;
+the same architecture applies.
+
 ## 2. Scope
 
 **In scope (v1):**

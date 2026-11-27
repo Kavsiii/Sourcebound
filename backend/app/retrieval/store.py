@@ -122,6 +122,20 @@ def dense_search(
     ]
 
 
+def get_chunks(chunk_ids: list[str]) -> list[Chunk]:
+    """Fetch specific chunks by point id (order follows ``chunk_ids``)."""
+    if not chunk_ids:
+        return []
+    records = get_client().retrieve(
+        collection_name=get_settings().sourcebound_collection,
+        ids=chunk_ids,
+        with_payload=True,
+        with_vectors=False,
+    )
+    by_id = {str(r.id): _payload_to_chunk(r.payload) for r in records}
+    return [by_id[i] for i in chunk_ids if i in by_id]
+
+
 def scroll_all_chunks(
     doc_ids: list[str] | None = None, *, exclude_regulation: bool = False
 ) -> list[Chunk]:

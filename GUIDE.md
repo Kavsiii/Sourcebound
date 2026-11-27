@@ -176,6 +176,7 @@ Federal solicitations incorporate dozens of clauses **by number only** ("252.204
 - **Clause detection at ingest** — `ingestion/clauses.py` runs `(?<![\d.])(52\.\d{3}-\d{1,3}|252\.\d{3}-\d{4})\b` over the text (the look-behind stops `252.204-7012` from also matching as FAR `52.204-70…`), captures a nearby `(MON YYYY)` date, and stores `cited_clauses` / `unresolved_clauses` in the sidecar. Gotcha: `docmeta.generate_meta` *rewrites* the sidecar, so clause fields go through a merge-on-write `update_meta` **after** it.
 - **Scope rule** — clause chunks are searched only when something in scope cites them: selected docs → those docs + their cited clauses; nothing selected → all user docs + clauses cited by any doc. Without this, every unscoped question would drown in ~18k clause chunks. Same predicate in Qdrant (`store._doc_filter`) and BM25 (`store.in_scope`).
 - **Per-source pools + reserved slots** — the first eval showed clause prose filling *every* dense/BM25/rerank slot, so "does the RFP require X, and what does X say?" never saw the RFP's own clause-list row. With clauses in scope, docs and clauses are now searched as separate RRF pools, and the final top-5 keeps at least `source_min_slots=2` chunks from each source.
+- **Back-links** — at ingest, each cited clause also records which of the document's chunks mention it (`cited_clauses[].chunk_ids`). If the top clause in the results has no citing RFP chunk alongside it, `pipeline._add_backlink` fetches that chunk by id and swaps it in for the lowest-scored result (same position, no rank boost). Deterministic: we *know* which row cites the clause, so we don't ask the reranker to guess.
 - **UI** — clause citations show a scale icon and an **Open on eCFR** link; if the RFP cites an older dated version than the library text, the card shows a version note. Doc cards show "Cites N clauses · M linked"; the tooltip lists unresolved numbers (agency **deviation** clauses like `52.240-90/91` aren't codified in eCFR — a real-world finding).
 
 ---
@@ -237,16 +238,16 @@ Reproduce: `python eval/make_sample_docs.py && python ingest_cli.py eval/sample_
 | Config | Hit@5 | MRR |
 |---|---:|---:|
 | Solicitation only (no library) | 29.2% | 0.215 |
-| Library, unscoped (all clauses) | 62.5% | 0.389 |
-| **Library scoped to cited clauses (Sourcebound)** | **70.8%** | **0.469** |
+| Library, unscoped (all clauses) | 66.7% | 0.397 |
+| **Library scoped to cited clauses (Sourcebound)** | **79.2%** | **0.485** |
 
-| MRR by type | rfp_only | unscoped | scoped |
+| By type (Hit@5 · MRR) | rfp_only | unscoped | scoped |
 |---|---:|---:|---:|
-| clause_only | 0.000 | 0.500 | **0.708** |
-| combined | 0.000 | 0.062 | 0.094 |
-| rfp_only | 0.646 | 0.604 | 0.604 |
+| clause_only | 0/8 · 0.000 | 7/8 · 0.500 | **8/8 · 0.708** |
+| combined | 0/8 · 0.000 | 3/8 · 0.087 | **5/8 · 0.144** |
+| rfp_only | 7/8 · 0.646 | 6/8 · 0.604 | 6/8 · 0.604 |
 
-Honest refusal: 6/6 unanswerable questions. The honest reading: the library makes clause questions answerable at all (0 → 0.708), scoping beats searching every clause (+0.208 MRR on clause questions), combined questions are still weak (the RFP's evidence is a terse clause-list row; gold spans are strict), and adding clause text costs RFP-only questions a little (0.646 → 0.604). Reproduce: `python scripts/build_clause_library.py && python ingest_cli.py eval/govcon_docs/* && python eval/run_govcon_eval.py --refusal`.
+Honest refusal: 6/6 unanswerable questions. The honest reading: the library makes clause questions answerable at all (0 → 0.708), scoping beats searching every clause (+0.208 MRR on clause questions), combined questions went 0/8 → 3/8 with per-source slots and → 5/8 with back-links (their MRR stays low because a combined case scores by its *worse* rank and the back-linked row takes a low slot), and adding clause text costs RFP-only questions a little (0.646 → 0.604). Reproduce: `python scripts/build_clause_library.py && python ingest_cli.py eval/govcon_docs/* && python eval/run_govcon_eval.py --refusal`.
 
 ---
 

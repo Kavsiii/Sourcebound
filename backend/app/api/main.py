@@ -167,11 +167,11 @@ def _retrieve_scoped(req: AskRequest, search_query: str, scope: clauses.Scope):
     if req.include_trace:
         return retrieve_traced(
             search_query, top_k=req.top_k,
-            doc_ids=scope.doc_ids, clause_ids=scope.clause_ids,
+            doc_ids=scope.doc_ids, clause_ids=scope.clause_ids, backlinks=scope.backlinks,
         )
     chunks = retrieve(
         search_query, mode="hybrid_rerank", top_k=req.top_k,
-        doc_ids=scope.doc_ids, clause_ids=scope.clause_ids,
+        doc_ids=scope.doc_ids, clause_ids=scope.clause_ids, backlinks=scope.backlinks,
     )
     return chunks, None
 

@@ -74,3 +74,30 @@ def test_balance_small_k_caps_reservation():
     from app.retrieval.pipeline import _balance
     ranked = [_rc("c0", 9, "regulation"), _rc("c1", 8, "regulation"), _rc("d0", 1)]
     assert [r.chunk.doc_id for r in _balance(ranked, 1, 2)] == ["c0"]
+
+
+# --- back-link: bring the RFP row that cites the top clause ---------------
+
+def test_backlink_swaps_lowest_for_citing_chunk():
+    from app.retrieval.pipeline import _add_backlink
+    picked = [_rc("D21", 9, "regulation"), _rc("D21", 8, "regulation"), _rc("x", 3), _rc("y", 1)]
+    picked[1].chunk.id = "D21-1"
+    row = _rc("rfp", 0.5)
+    row.chunk.id = "rfp-row"
+    out = _add_backlink(picked, 4, {"D21": ["rfp-row"]}, lambda ids: [row.chunk])
+    assert [r.chunk.id for r in out] == ["D21-0", "D21-1", "x-0", "rfp-row"]
+    assert out[-1].source == "backlink"
+
+
+def test_backlink_noop_when_row_already_present_or_no_map():
+    from app.retrieval.pipeline import _add_backlink
+    picked = [_rc("D21", 9, "regulation"), _rc("rfp", 3)]
+    assert _add_backlink(picked, 5, {"D21": ["rfp-0"]}, lambda ids: []) == picked
+    assert _add_backlink(picked, 5, {}, lambda ids: []) == picked
+
+
+def test_backlink_appends_when_room():
+    from app.retrieval.pipeline import _add_backlink
+    row = _rc("rfp", 0.5)
+    out = _add_backlink([_rc("D21", 9, "regulation")], 5, {"D21": ["rfp-0"]}, lambda ids: [row.chunk])
+    assert [r.chunk.id for r in out] == ["D21-0", "rfp-0"]

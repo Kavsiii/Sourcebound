@@ -17,7 +17,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ..models import Citation
+from ..models import Chunk, Citation
 from . import docmeta
 
 CLAUSE_PATTERN = r"52\.\d{3}-\d{1,3}|252\.\d{3}-\d{4}"
@@ -102,18 +102,36 @@ def load_clause_index() -> dict | None:
         return None
 
 
+_MAX_CITING_CHUNKS = 3  # back-link candidates kept per clause
+
+
 def resolve(
-    refs: dict[str, str | None], index: dict | None
+    refs: dict[str, str | None],
+    index: dict | None,
+    chunks: list[Chunk] | None = None,
 ) -> tuple[list[dict], list[str]]:
+    """Split refs into library hits and unresolved numbers.
+
+    With ``chunks`` (the citing document's chunks), each hit also records the
+    ids of the chunks that mention it, so retrieval can bring the RFP's own
+    clause-list row next to the clause text (see pipeline._add_backlink).
+    """
     lib = (index or {}).get("clauses", {})
+    mentions: dict[str, list[str]] = {}
+    for c in chunks or []:
+        for no in extract_clause_refs(c.text):
+            ids = mentions.setdefault(no, [])
+            if len(ids) < _MAX_CITING_CHUNKS:
+                ids.append(c.id)
     cited: list[dict] = []
     unresolved: list[str] = []
     for no, date in refs.items():
         hit = lib.get(no)
         if hit:
-            cited.append(
-                {"clause": no, "doc_id": hit["doc_id"], "title": hit["title"], "cited_date": date}
-            )
+            cited.append({
+                "clause": no, "doc_id": hit["doc_id"], "title": hit["title"],
+                "cited_date": date, "chunk_ids": mentions.get(no, []),
+            })
         else:
             unresolved.append(no)
     return cited, unresolved
@@ -124,6 +142,8 @@ class Scope:
     doc_ids: list[str] | None
     clause_ids: list[str] = field(default_factory=list)
     cited_dates: dict[str, str] = field(default_factory=dict)
+    # clause doc_id → ids of in-scope document chunks that cite that clause
+    backlinks: dict[str, list[str]] = field(default_factory=dict)
 
 
 def resolve_scope(doc_ids: list[str] | None) -> Scope:
@@ -135,10 +155,13 @@ def resolve_scope(doc_ids: list[str] | None) -> Scope:
     clause_ids: list[str] = []
     dates: dict[str, str] = {}
     conflicts: set[str] = set()
+    backlinks: dict[str, list[str]] = {}
     for meta in metas:
         for c in meta.get("cited_clauses") or []:
             if c["doc_id"] not in clause_ids:
                 clause_ids.append(c["doc_id"])
+            links = backlinks.setdefault(c["doc_id"], [])
+            links.extend(i for i in c.get("chunk_ids") or [] if i not in links)
             d = c.get("cited_date")
             if not d:
                 continue
@@ -147,7 +170,8 @@ def resolve_scope(doc_ids: list[str] | None) -> Scope:
             dates.setdefault(c["clause"], d)
     for no in conflicts:
         dates.pop(no, None)
-    return Scope(list(doc_ids) if doc_ids else None, clause_ids, dates)
+    backlinks = {k: v for k, v in backlinks.items() if v}
+    return Scope(list(doc_ids) if doc_ids else None, clause_ids, dates, backlinks)
 
 
 def annotate_versions(

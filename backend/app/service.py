@@ -44,7 +44,7 @@ def ingest_file(file_path: str, doc_name: str, raw_bytes: bytes) -> DocumentInfo
     unresolved: list[str] = []
     try:
         refs = clauses.extract_clause_refs("\n".join(p.text for p in pages))
-        cited, unresolved = clauses.resolve(refs, clauses.load_clause_index())
+        cited, unresolved = clauses.resolve(refs, clauses.load_clause_index(), chunks)
         docmeta.update_meta(doc_id, cited_clauses=cited, unresolved_clauses=unresolved)
     except Exception:
         log.exception("clause extraction failed for %s", doc_name)

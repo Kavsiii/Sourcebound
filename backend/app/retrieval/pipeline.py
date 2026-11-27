@@ -10,14 +10,14 @@ exposed so the eval harness can quantify the lift from each stage:
 from __future__ import annotations
 
 import time
-from typing import Literal
+from typing import Callable, Literal
 
 from ..config import get_settings
-from ..models import RetrievalTrace, RetrievedChunk, TraceEntry
+from ..models import Chunk, RetrievalTrace, RetrievedChunk, TraceEntry
 from ..tracing_compat import observe  # thin re-export, keeps imports tidy
 from . import bm25, rerank
 from .embeddings import embed_query
-from .store import dense_search
+from .store import dense_search, get_chunks
 
 Mode = Literal["dense", "hybrid", "hybrid_rerank"]
 
@@ -102,13 +102,51 @@ def _balance(
     return picked
 
 
+def _add_backlink(
+    picked: list[RetrievedChunk],
+    k: int,
+    backlinks: dict[str, list[str]] | None,
+    fetch: Callable[[list[str]], list[Chunk]],
+) -> list[RetrievedChunk]:
+    """Make sure the document row that cites the top clause is in the results.
+
+    A solicitation's evidence for "does it include clause X?" is a terse
+    clause-list row the reranker scores low; we know from ingest exactly which
+    chunk it is, so fetch it deterministically. It takes the slot of the
+    lowest-scored chunk (keeping that position — no rank boost).
+    """
+    top = next((r for r in picked if r.chunk.source_type == "regulation"), None)
+    if top is None or not backlinks:
+        return picked
+    ids = backlinks.get(top.chunk.doc_id) or []
+    have = {r.chunk.id for r in picked}
+    if not ids or any(i in have for i in ids):
+        return picked
+    found = fetch(ids[:1])
+    if not found:
+        return picked
+    out = list(picked)
+    if len(out) < k:
+        out.append(RetrievedChunk(chunk=found[0], score=0.0, source="backlink"))
+        return out
+    victim = min((r for r in out if r is not top), key=lambda r: r.score)
+    i = out.index(victim)
+    out[i] = RetrievedChunk(chunk=found[0], score=victim.score, source="backlink")
+    return out
+
+
 def _rerank_final(
-    query: str, candidates: list[RetrievedChunk], final_k: int, clause_ids: list[str] | None
+    query: str,
+    candidates: list[RetrievedChunk],
+    final_k: int,
+    clause_ids: list[str] | None,
+    backlinks: dict[str, list[str]] | None = None,
 ) -> list[RetrievedChunk]:
     if not clause_ids:
         return rerank.rerank(query, candidates, final_k)
     ranked = rerank.rerank(query, candidates, len(candidates))
-    return _balance(ranked, final_k, get_settings().source_min_slots)
+    picked = _balance(ranked, final_k, get_settings().source_min_slots)
+    return _add_backlink(picked, final_k, backlinks, get_chunks)
 
 
 @observe(name="retrieve")
@@ -119,6 +157,7 @@ def retrieve(
     top_k: int | None = None,
     doc_ids: list[str] | None = None,
     clause_ids: list[str] | None = None,
+    backlinks: dict[str, list[str]] | None = None,
 ) -> list[RetrievedChunk]:
     s = get_settings()
     final_k = top_k or s.final_top_k
@@ -137,7 +176,7 @@ def retrieve(
 
     # Full pipeline: rerank the top fused candidates with the cross-encoder.
     candidates = fused[: s.rerank_candidates]
-    return _rerank_final(query, candidates, final_k, clause_ids)
+    return _rerank_final(query, candidates, final_k, clause_ids, backlinks)
 
 
 def _trace_entries(hits: list[RetrievedChunk], limit: int = 10) -> list[TraceEntry]:
@@ -160,6 +199,7 @@ def retrieve_traced(
     top_k: int | None = None,
     doc_ids: list[str] | None = None,
     clause_ids: list[str] | None = None,
+    backlinks: dict[str, list[str]] | None = None,
 ) -> tuple[list[RetrievedChunk], RetrievalTrace]:
     """Full hybrid_rerank pipeline, recording each stage for the UI inspector.
 
@@ -183,7 +223,9 @@ def retrieve_traced(
     timings["fuse"] = int((time.perf_counter() - t) * 1000)
 
     t = time.perf_counter()
-    reranked = _rerank_final(query, fused[: s.rerank_candidates], final_k, clause_ids)
+    reranked = _rerank_final(
+        query, fused[: s.rerank_candidates], final_k, clause_ids, backlinks
+    )
     timings["rerank"] = int((time.perf_counter() - t) * 1000)
 
     trace = RetrievalTrace(

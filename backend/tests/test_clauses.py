@@ -95,7 +95,7 @@ _INDEX = {
 def test_resolve_splits_cited_and_unresolved():
     cited, unresolved = clauses.resolve({"52.204-21": "NOV 2016", "552.212-71": None}, _INDEX)
     assert cited == [
-        {"clause": "52.204-21", "doc_id": "D21", "title": "Basic Safeguarding", "cited_date": "NOV 2016"}
+        {"clause": "52.204-21", "doc_id": "D21", "title": "Basic Safeguarding", "cited_date": "NOV 2016", "chunk_ids": []}
     ]
     assert unresolved == ["552.212-71"]
 
@@ -198,3 +198,16 @@ def test_build_context_labels_documents_and_clauses():
     ctx = build_context([RetrievedChunk(chunk=rfp, score=1), RetrievedChunk(chunk=far, score=1)])
     assert "[1] (Document: RFP.pdf, page 12)" in ctx
     assert "[2] (Clause: FAR 52.204-21 Basic Safeguarding)" in ctx
+
+
+def test_resolve_records_citing_chunk_ids_and_scope_backlinks():
+    from app.models import Chunk
+    chunks = [
+        Chunk(id="c0", doc_id="rfp", doc_name="r", page=1, chunk_index=0, text="Intro text."),
+        Chunk(id="c1", doc_id="rfp", doc_name="r", page=2, chunk_index=1, text="52.204-21 Basic Safeguarding (NOV 2021)"),
+    ]
+    refs = clauses.extract_clause_refs(" ".join(c.text for c in chunks))
+    cited, _ = clauses.resolve(refs, _INDEX, chunks)
+    assert cited[0]["chunk_ids"] == ["c1"]
+    docmeta.update_meta("rfp", cited_clauses=cited)
+    assert clauses.resolve_scope(["rfp"]).backlinks == {"D21": ["c1"]}

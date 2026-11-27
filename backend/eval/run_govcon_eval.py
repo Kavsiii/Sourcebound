@@ -34,13 +34,16 @@ CONFIGS = ["rfp_only", "library_unscoped", "library_scoped"]
 TOP_K = 5
 
 
-def scope_for(config: str, rfp_id: str, all_clause_ids: list[str]) -> tuple[list[str], list[str]]:
+def scope_for(
+    config: str, rfp_id: str, all_clause_ids: list[str]
+) -> tuple[list[str], list[str], dict[str, list[str]] | None]:
     if config == "rfp_only":
-        return [rfp_id], []
-    if config == "library_unscoped":
-        return [rfp_id], all_clause_ids
+        return [rfp_id], [], None
     s = clauses.resolve_scope([rfp_id])
-    return s.doc_ids, s.clause_ids
+    if config == "library_unscoped":
+        # Same pipeline (incl. back-links); only the clause scope differs.
+        return [rfp_id], all_clause_ids, s.backlinks
+    return s.doc_ids, s.clause_ids, s.backlinks
 
 
 def case_rr(chunks, golds: list[str]) -> tuple[float, bool]:
@@ -57,19 +60,23 @@ def run(cases: list[dict], doc_ids: dict[str, str], all_clause_ids: list[str]) -
     for config in CONFIGS:
         rrs, hits = [], 0
         by_type: dict[str, list[float]] = {t: [] for t in types}
+        hits_by_type: dict[str, list[int]] = {t: [] for t in types}
         for case in answerable:
-            d, cl = scope_for(config, doc_ids[case["doc"]], all_clause_ids)
+            d, cl, bl = scope_for(config, doc_ids[case["doc"]], all_clause_ids)
             chunks = retrieve(
-                case["question"], mode="hybrid_rerank", top_k=TOP_K, doc_ids=d, clause_ids=cl
+                case["question"], mode="hybrid_rerank", top_k=TOP_K,
+                doc_ids=d, clause_ids=cl, backlinks=bl,
             )
             rr, hit = case_rr(chunks, case["gold_substrings"])
             rrs.append(rr)
             by_type[case["type"]].append(rr)
+            hits_by_type[case["type"]].append(int(hit))
             hits += int(hit)
         out[config] = {
             "hit_at_5": hits / len(answerable),
             "mrr": statistics.mean(rrs),
             "mrr_by_type": {t: statistics.mean(v) for t, v in by_type.items() if v},
+            "hits_by_type": {t: (sum(v), len(v)) for t, v in hits_by_type.items() if v},
             "n": len(answerable),
         }
     return out
@@ -84,7 +91,7 @@ def run_refusal(cases: list[dict], doc_ids: dict[str, str]) -> dict:
         s = clauses.resolve_scope([doc_ids[case["doc"]]])
         chunks = retrieve(
             case["question"], mode="hybrid_rerank", top_k=TOP_K,
-            doc_ids=s.doc_ids, clause_ids=s.clause_ids,
+            doc_ids=s.doc_ids, clause_ids=s.clause_ids, backlinks=s.backlinks,
         )
         resp = generate_answer(case["question"], chunks)
         correct += int((not resp.grounded) or _NOT_FOUND.lower() in resp.answer.lower())
@@ -110,6 +117,13 @@ def write_report(res: dict, refusal: dict | None, ecfr_date: str, n_docs: int) -
     for c in CONFIGS:
         lines.append(f"| {label[c]} | {res[c]['hit_at_5']:.1%} | {res[c]['mrr']:.3f} |")
     types = sorted(res["library_scoped"]["mrr_by_type"])
+    lines += [
+        "", "### Hit@5 by question type", "",
+        "| Type | " + " | ".join(CONFIGS) + " |", "|---|" + "---:|" * len(CONFIGS),
+    ]
+    for t in types:
+        lines.append(f"| {t} | " + " | ".join(
+            "{}/{}".format(*res[c]["hits_by_type"].get(t, (0, 0))) for c in CONFIGS) + " |")
     lines += [
         "", "### MRR by question type", "",
         "| Type | " + " | ".join(CONFIGS) + " |", "|---|" + "---:|" * len(CONFIGS),

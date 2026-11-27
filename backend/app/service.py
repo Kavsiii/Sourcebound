@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 
 from .config import get_settings
-from .ingestion import clauses, docmeta
+from .ingestion import codes, contextual, docmeta
 from .ingestion.chunker import chunk_document, new_doc_id
 from .ingestion.loader import load_document
 from .models import DocumentInfo
@@ -31,23 +31,23 @@ def ingest_file(file_path: str, doc_name: str, raw_bytes: bytes) -> DocumentInfo
         )
 
     chunks = chunk_document(doc_id, doc_name, pages, source_type)
-    vectors = embed_passages([c.text for c in chunks])
+    contextual.add_context(doc_name, chunks)
+    vectors = embed_passages([c.search_text() for c in chunks])
     store.upsert_chunks(chunks, vectors)
     bm25.invalidate()  # lexical index rebuilds on next query
 
     # One cheap LLM call for a summary + suggested questions (never fatal).
     meta = docmeta.generate_meta(doc_id, doc_name, chunks) or {}
 
-    # Record which FAR/DFARS clauses this doc cites. Written AFTER generate_meta,
-    # which rewrites the sidecar. Never fatal.
-    cited: list[dict] = []
-    unresolved: list[str] = []
+    # Codes this doc defines / mentions (see ingestion/codes.py). Written AFTER
+    # generate_meta, which rewrites the sidecar. Never fatal.
+    mentioned = linked = 0
     try:
-        refs = clauses.extract_clause_refs("\n".join(p.text for p in pages))
-        cited, unresolved = clauses.resolve(refs, clauses.load_clause_index(), chunks)
-        docmeta.update_meta(doc_id, cited_clauses=cited, unresolved_clauses=unresolved)
+        doc_codes = codes.index_document(doc_name, pages, chunks)
+        docmeta.update_meta(doc_id, codes=doc_codes)
+        mentioned, linked = codes.code_counts({"codes": doc_codes}, codes.defined_keys())
     except Exception:
-        log.exception("clause extraction failed for %s", doc_name)
+        log.exception("code indexing failed for %s", doc_name)
 
     return DocumentInfo(
         doc_id=doc_id,
@@ -57,13 +57,9 @@ def ingest_file(file_path: str, doc_name: str, raw_bytes: bytes) -> DocumentInfo
         source_type=source_type,
         summary=meta.get("summary"),
         suggested_questions=meta.get("questions") or [],
-        cited_clauses=cited,
-        unresolved_clauses=unresolved,
+        codes_mentioned=mentioned,
+        codes_linked=linked,
     )
-
-
-# Backwards-compatible alias (ingest_cli.py, older eval scripts).
-ingest_pdf = ingest_file
 
 
 def remove_document(doc_id: str) -> None:

@@ -48,9 +48,15 @@ class Settings(BaseSettings):
     rrf_k: int = 60                     # RRF damping constant
     final_top_k: int = 5                # after reranking
     rerank_candidates: int = 20         # how many fused candidates to rerank
-    # With FAR/DFARS clauses in scope: final slots kept for EACH source (user
-    # docs vs clauses) so "does the RFP require X and what does X say?" sees both.
-    source_min_slots: int = 2
+    # Code linking (ingestion/codes.py): definition chunks added to the rerank
+    # pool per question, and final slots kept for them when any are linked, so
+    # "spec says EN8 — what's its strength?" sees both the spec and the datasheet.
+    max_linked_chunks: int = 24
+    link_min_slots: int = 2
+
+    # --- Contextual Retrieval (ingestion/contextual.py) ---
+    contextual_retrieval: bool = True
+    context_cache: Path = _BACKEND_ROOT / "data" / "context_cache.json"
 
     # --- API ---
     # Public demo: block uploads and deletes (/ingest, DELETE /documents → 403).

@@ -96,6 +96,9 @@ def _backoff_sleep(attempt: int, base: float = 1.0, cap: float = 60.0) -> None:
 
 def _call(model: str, messages: list[dict], stream: bool = False, **kwargs: Any):
     """One LiteLLM completion call (no retry logic here)."""
+    # LiteLLM's default is 600 s: one stalled provider socket froze a whole ingest.
+    # 60 s raises Timeout (retryable), so backoff and the fallback chain take over.
+    kwargs.setdefault("timeout", 60)
     return completion(model=model, messages=messages, stream=stream, **kwargs)
 
 

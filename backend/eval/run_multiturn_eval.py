@@ -6,8 +6,9 @@ call before retrieval (app/generation/rewrite.py). This harness quantifies
 that lift: Hit@5 / MRR retrieving on the RAW follow-up vs on the CONDENSED
 query, over 10 short conversations.
 
-Needs: Qdrant running with the sample corpus ingested (see run_eval.py
-docstring) and a GROQ_API_KEY/GEMINI_API_KEY for the rewrite call.
+Needs: the factory corpus indexed (``python eval/run_eval.py --ingest``) and a
+GROQ_API_KEY/GEMINI_API_KEY for the rewrite call. Runs on the full pipeline
+(contextual index + code linking), same as the app.
 
 Usage:
     python eval/run_multiturn_eval.py
@@ -21,14 +22,27 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from run_eval import use_variant  # noqa: E402
+
+use_variant("ctx")
+
+from app.config import get_settings  # noqa: E402
 from app.generation.rewrite import condense_question  # noqa: E402
+from app.ingestion.codes import resolve_links  # noqa: E402
 from app.models import ChatTurn  # noqa: E402
-from app.retrieval.pipeline import retrieve  # noqa: E402
+from app.retrieval.pipeline import retrieve as _retrieve  # noqa: E402
 
 EVAL_DIR = Path(__file__).parent
 DATASET = EVAL_DIR / "multiturn_dataset.json"
 RESULTS = EVAL_DIR / "results_multiturn.md"
 TOP_K = 5
+
+
+def retrieve(query: str, mode: str, top_k: int):
+    links = resolve_links(query, None, get_settings().max_linked_chunks)
+    return _retrieve(query, mode=mode, top_k=top_k, links=links)
 
 
 def _first_hit_rank(chunks, gold: str) -> int | None:

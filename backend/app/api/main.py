@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from ..config import get_settings
 from ..generation.answer import _collect_citations, generate_answer, stream_answer
 from ..generation.rewrite import condense_question
-from ..ingestion import clauses, docmeta
+from ..ingestion import codes, docmeta
 from ..ingestion.chunker import new_doc_id
 from ..ingestion.loader import SUPPORTED_EXTENSIONS
 from ..models import (
@@ -124,14 +124,14 @@ async def ingest(files: list[UploadFile] = File(...)) -> IngestResponse:
 @app.get("/documents", response_model=list[DocumentInfo])
 def documents() -> list[DocumentInfo]:
     docs = store.list_documents()
-    # Merge sidecar intelligence (summary + suggested questions) if present.
+    defined = codes.defined_keys()
+    # Merge sidecar intelligence (summary, suggested questions, code counts).
     for d in docs:
         meta = docmeta.read_meta(d.doc_id)
         if meta:
             d.summary = meta.get("summary")
             d.suggested_questions = meta.get("questions") or []
-            d.cited_clauses = meta.get("cited_clauses") or []
-            d.unresolved_clauses = meta.get("unresolved_clauses") or []
+            d.codes_mentioned, d.codes_linked = codes.code_counts(meta, defined)
     return docs
 
 
@@ -173,16 +173,14 @@ def document_file(doc_id: str) -> FileResponse:
     raise HTTPException(404, "Original file is no longer available on the server.")
 
 
-def _retrieve_scoped(req: AskRequest, search_query: str, scope: clauses.Scope):
-    """Hybrid+rerank over the selected docs plus the FAR/DFARS clauses they cite."""
+def _retrieve_linked(req: AskRequest, search_query: str):
+    """Hybrid+rerank over the selected docs, plus definitions of the codes the
+    question or those docs mention (from any document)."""
+    links = codes.resolve_links(search_query, req.doc_ids, settings.max_linked_chunks)
     if req.include_trace:
-        return retrieve_traced(
-            search_query, top_k=req.top_k,
-            doc_ids=scope.doc_ids, clause_ids=scope.clause_ids, backlinks=scope.backlinks,
-        )
+        return retrieve_traced(search_query, top_k=req.top_k, doc_ids=req.doc_ids, links=links)
     chunks = retrieve(
-        search_query, mode="hybrid_rerank", top_k=req.top_k,
-        doc_ids=scope.doc_ids, clause_ids=scope.clause_ids, backlinks=scope.backlinks,
+        search_query, mode="hybrid_rerank", top_k=req.top_k, doc_ids=req.doc_ids, links=links
     )
     return chunks, None
 
@@ -193,13 +191,11 @@ def ask(req: AskRequest) -> AnswerResponse:
     # Follow-ups are condensed into a standalone query before retrieval;
     # first turns (no history) skip the extra LLM call entirely.
     search_query, rewritten = condense_question(req.question, req.history)
-    scope = clauses.resolve_scope(req.doc_ids)
-    chunks, trace = _retrieve_scoped(req, search_query, scope)
+    chunks, trace = _retrieve_linked(req, search_query)
     if trace is not None:
         trace.rewritten = rewritten
     t1 = time.perf_counter()
     resp = generate_answer(req.question, chunks, req.history)
-    clauses.annotate_versions(resp.citations, scope.cited_dates, clauses.load_clause_index())
     t2 = time.perf_counter()
     resp.retrieval_ms = int((t1 - t0) * 1000)
     resp.generation_ms = int((t2 - t1) * 1000)
@@ -212,8 +208,7 @@ def ask(req: AskRequest) -> AnswerResponse:
 def ask_stream(req: AskRequest) -> StreamingResponse:
     """Server-Sent Events: meta + sources (+ trace) first, then answer tokens."""
     search_query, rewritten = condense_question(req.question, req.history)
-    scope = clauses.resolve_scope(req.doc_ids)
-    chunks, trace = _retrieve_scoped(req, search_query, scope)
+    chunks, trace = _retrieve_linked(req, search_query)
     if trace is not None:
         trace.rewritten = rewritten
 
@@ -247,7 +242,6 @@ def ask_stream(req: AskRequest) -> StreamingResponse:
 
         answer = "".join(buffer)
         citations, grounded = _collect_citations(answer, chunks)
-        clauses.annotate_versions(citations, scope.cited_dates, clauses.load_clause_index())
         payload = {
             "grounded": grounded,
             "citations": [c.model_dump() for c in citations],

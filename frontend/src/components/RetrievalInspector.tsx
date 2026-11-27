@@ -5,8 +5,9 @@ import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
 
-const STAGES: { key: keyof Pick<RetrievalTrace, "dense" | "bm25" | "fused" | "reranked">; label: string; hint: string }[] = [
+const STAGES: { key: keyof Pick<RetrievalTrace, "dense" | "bm25" | "fused" | "reranked" | "linked">; label: string; hint: string }[] = [
   { key: "reranked", label: "Reranked", hint: "cross-encoder relevance (final answer sources)" },
+  { key: "linked", label: "Linked", hint: "definitions of codes in the question or selected docs" },
   { key: "fused", label: "RRF fused", hint: "reciprocal-rank fusion of dense + BM25" },
   { key: "dense", label: "Dense", hint: "bge-large cosine similarity" },
   { key: "bm25", label: "BM25", hint: "lexical match (exact terms, codes, IDs)" },
@@ -121,7 +122,7 @@ export function RetrievalInspector({ trace }: { trace: RetrievalTrace }) {
               <TabsContent key={s.key} value={s.key} className="mt-1.5">
                 <p className="mb-1 px-1 text-[10px] text-muted-foreground">{s.hint}</p>
                 <StageList
-                  entries={trace[s.key]}
+                  entries={trace[s.key] ?? []}
                   finalists={finalists}
                   rescued={s.key === "reranked" || s.key === "bm25" ? rescued : new Set()}
                 />

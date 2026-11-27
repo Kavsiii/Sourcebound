@@ -38,14 +38,6 @@ def delete_meta(doc_id: str) -> None:
     (_meta_dir() / f"{doc_id}.json").unlink(missing_ok=True)
 
 
-# The clause library index shares the meta dir but is not a per-doc sidecar.
-CLAUSE_INDEX_NAME = "clause_index.json"
-
-
-def meta_dir() -> Path:
-    return _meta_dir()
-
-
 def update_meta(doc_id: str, **fields) -> None:
     """Merge fields into a doc's sidecar (creating it), keeping existing keys."""
     meta = read_meta(doc_id) or {}
@@ -55,13 +47,11 @@ def update_meta(doc_id: str, **fields) -> None:
 
 
 def all_meta() -> list[dict]:
-    """Every per-document sidecar (skips the clause index and unreadable files)."""
+    """Every per-document sidecar, each with its ``doc_id`` (unreadable files skipped)."""
     out: list[dict] = []
     for path in sorted(_meta_dir().glob("*.json")):
-        if path.name == CLAUSE_INDEX_NAME:
-            continue
         try:
-            out.append(json.loads(path.read_text(encoding="utf-8")))
+            out.append({**json.loads(path.read_text(encoding="utf-8")), "doc_id": path.stem})
         except Exception:
             continue
     return out

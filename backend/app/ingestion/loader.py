@@ -23,6 +23,9 @@ SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".txt", ".md"}
 class PageText:
     page: int          # 1-based
     text: str
+    # PDF only: text with its original line breaks, for line-based code detection
+    # (see ingestion/codes.py). Other formats keep their lines in ``text``.
+    raw: str = ""
 
 
 def _clean(text: str) -> str:
@@ -44,7 +47,7 @@ def load_pdf(path: str) -> list[PageText]:
         raw = page.extract_text() or ""
         cleaned = _clean(raw)
         if cleaned:
-            pages.append(PageText(page=i, text=cleaned))
+            pages.append(PageText(page=i, text=cleaned, raw=raw))
     return pages
 
 

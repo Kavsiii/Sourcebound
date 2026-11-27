@@ -29,9 +29,8 @@ SOURCE numbers you used. Place the marker right after the sentence it supports.
 5. Be concise and factual. Do not pad. Do not repeat the question.
 6. Format with Markdown (short lists, tables, bold) when it aids clarity; \
 keep simple answers as plain prose.
-7. Sources labeled "Clause:" are FAR/DFARS regulation text; sources labeled \
-"Document:" are the user's files. Say which one a statement comes from, and never \
-present clause text as a requirement of a document unless that document cites the clause.
+7. A source marked "defines CODE" was pulled in because the question or a \
+document uses that code; when you use it, say which document defines the code.
 """.format(not_found=_NOT_FOUND)
 
 _MARKER_RE = re.compile(r"\[(\d+)\]")
@@ -51,12 +50,11 @@ def build_context(chunks: list[RetrievedChunk]) -> str:
     lines = []
     for i, rc in enumerate(chunks, start=1):
         c = rc.chunk
-        if c.source_type == "regulation":
-            loc = f"Clause: {c.doc_name}"
-        else:
-            loc = f"Document: {c.doc_name}, page {c.page}"
-            if c.section:
-                loc += f", section “{c.section}”"
+        loc = f"{c.doc_name}, page {c.page}"
+        if rc.defines:
+            loc = f"defines {rc.defines} — {loc}"
+        if c.section:
+            loc += f", section “{c.section}”"
         lines.append(f"[{i}] ({loc})\n{c.text}")
     return "\n\n".join(lines)
 
@@ -101,6 +99,7 @@ def _collect_citations(
                     snippet=_snippet(c.text),
                     score=rc.score,
                     source_type=c.source_type,
+                    defines=rc.defines,
                 )
             )
     return citations, grounded

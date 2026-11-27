@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { FileText, FileType2, FileCode2, Scale, Trash2, Files } from "lucide-react";
+import { FileText, FileType2, FileCode2, Trash2, Files } from "lucide-react";
 import { toast } from "sonner";
 import {
   deleteDocument,
@@ -34,7 +34,6 @@ const TYPE_ICON: Record<SourceType, typeof FileText> = {
   pdf: FileText,
   docx: FileType2,
   text: FileCode2,
-  regulation: Scale, // never listed (filtered server-side); keeps the map total
 };
 
 export function DocumentsPanel() {
@@ -77,8 +76,8 @@ export function DocumentsPanel() {
 
       {readOnly ? (
         <p className="mx-3 my-3 rounded-md border border-dashed border-border px-3 py-2 text-xs text-muted-foreground">
-          Read-only demo: three real SAM.gov solicitations are preloaded. Select
-          one and ask about it.
+          Read-only demo: sample factory documents are preloaded. Select one
+          and ask about it.
         </p>
       ) : (
         <UploadDropzone />
@@ -137,28 +136,21 @@ export function DocumentsPanel() {
                         {d.pages} {unit}
                       </Badge>
                       <Badge variant="secondary">{d.chunks} chunks</Badge>
-                      {(() => {
-                        const linked = d.cited_clauses?.length ?? 0;
-                        const missing = d.unresolved_clauses ?? [];
-                        const total = linked + missing.length;
-                        if (!total) return null;
-                        return (
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <span>
-                                <Badge variant="secondary">
-                                  Cites {total} clauses · {linked} linked
-                                </Badge>
-                              </span>
-                            </TooltipTrigger>
-                            <TooltipContent side="right" className="max-w-64">
-                              {missing.length
-                                ? `Not in library: ${missing.join(", ")}`
-                                : "All cited clauses are in the FAR/DFARS library."}
-                            </TooltipContent>
-                          </Tooltip>
-                        );
-                      })()}
+                      {!!d.codes_mentioned && (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <span>
+                              <Badge variant="secondary">
+                                Mentions {d.codes_mentioned} codes · {d.codes_linked ?? 0} linked
+                              </Badge>
+                            </span>
+                          </TooltipTrigger>
+                          <TooltipContent side="right" className="max-w-64">
+                            Linked codes (alarms, parts, materials) pull in the document
+                            that defines them when you ask about this file.
+                          </TooltipContent>
+                        </Tooltip>
+                      )}
                     </div>
                   </div>
                   {!readOnly && (

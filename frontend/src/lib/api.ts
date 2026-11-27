@@ -2,14 +2,7 @@
 // In dev, Vite proxies /api -> http://localhost:8000 (see vite.config.ts).
 const BASE = import.meta.env.VITE_API_BASE ?? "/api";
 
-export type SourceType = "pdf" | "docx" | "text" | "regulation";
-
-export interface CitedClause {
-  clause: string;
-  doc_id: string;
-  title: string;
-  cited_date: string | null;
-}
+export type SourceType = "pdf" | "docx" | "text";
 
 export interface DocumentInfo {
   doc_id: string;
@@ -19,8 +12,8 @@ export interface DocumentInfo {
   source_type: SourceType;
   summary: string | null;
   suggested_questions: string[];
-  cited_clauses?: CitedClause[];
-  unresolved_clauses?: string[];
+  codes_mentioned?: number; // distinct alarm/part/material codes in this doc
+  codes_linked?: number; // ...that some uploaded doc defines
 }
 
 export interface Citation {
@@ -32,7 +25,7 @@ export interface Citation {
   snippet: string;
   score: number;
   source_type: SourceType;
-  version_note?: string | null;
+  defines?: string | null; // code this source was linked in to explain
 }
 
 export interface Source {
@@ -70,6 +63,7 @@ export interface RetrievalTrace {
   bm25: TraceEntry[];
   fused: TraceEntry[];
   reranked: TraceEntry[];
+  linked?: TraceEntry[]; // definitions pulled in by code linking
   timings_ms: Record<string, number>;
 }
 

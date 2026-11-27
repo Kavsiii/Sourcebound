@@ -28,7 +28,7 @@ def rerank(
 ) -> list[RetrievedChunk]:
     if not candidates:
         return []
-    pairs = [[query, c.chunk.text] for c in candidates]
+    pairs = [[query, c.chunk.search_text()] for c in candidates]
     with _lock:
         scores = _model().predict(pairs, show_progress_bar=False)
     rescored = [

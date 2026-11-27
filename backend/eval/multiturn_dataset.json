@@ -1,95 +1,45 @@
 {
-  "description": "Multi-turn eval — 10 short conversations over the sample corpus (Atlas X200 manual + AcmeNet support policy). Each follow-up is deliberately underspecified (pronouns / ellipsis) so retrieving on the raw follow-up should underperform retrieving on the condensed standalone query. gold_substring must appear in a retrieved chunk.",
+  "description": "Multi-turn eval: 10 short conversations over the factory corpus (eval/factory_docs). Each follow-up is deliberately underspecified (pronouns / ellipsis), so retrieving on the raw follow-up should underperform retrieving on the condensed standalone query. gold_substring must appear in a retrieved chunk.",
   "cases": [
-    {
-      "id": "mt01",
-      "history": [
-        {"role": "user", "content": "What does error code E-4021 mean on the Atlas X200?"},
-        {"role": "assistant", "content": "E-4021 is a thermal shutdown caused by overheating. Power off the unit and let it cool for 10 minutes."}
-      ],
-      "followup": "How do I fix it?",
-      "gold_substring": "cool for 10 minutes"
-    },
-    {
-      "id": "mt02",
-      "history": [
-        {"role": "user", "content": "Tell me about the Atlas X200 air filter."},
-        {"role": "assistant", "content": "The Atlas X200 has a replaceable air filter that keeps dust out of the cooling system."}
-      ],
-      "followup": "What's its part number?",
-      "gold_substring": "SKU-9981"
-    },
-    {
-      "id": "mt03",
-      "history": [
-        {"role": "user", "content": "How fast does Priority support respond?"},
-        {"role": "assistant", "content": "Priority support responds within 4 hours."}
-      ],
-      "followup": "And what if they don't resolve the ticket?",
-      "gold_substring": "escalated to a senior engineer after 8 hours"
-    },
-    {
-      "id": "mt04",
-      "history": [
-        {"role": "user", "content": "What is the standard warranty period for the Atlas X200?"},
-        {"role": "assistant", "content": "The standard hardware warranty is 36 months."}
-      ],
-      "followup": "What voids it?",
-      "gold_substring": "power surges, liquid ingress, or unauthorized firmware modification"
-    },
-    {
-      "id": "mt05",
-      "history": [
-        {"role": "user", "content": "How many Gigabit Ethernet ports does the Atlas X200 have?"},
-        {"role": "assistant", "content": "It has 8 Gigabit Ethernet ports."}
-      ],
-      "followup": "What about the SFP+ ones?",
-      "gold_substring": "2 SFP+ ports rated at 10 Gbps"
-    },
-    {
-      "id": "mt06",
-      "history": [
-        {"role": "user", "content": "Can I return hardware to AcmeNet for a refund?"},
-        {"role": "assistant", "content": "Yes — hardware can be returned within 30 days of delivery for a full refund."}
-      ],
-      "followup": "And after that window?",
-      "gold_substring": "15 percent restocking fee"
-    },
-    {
-      "id": "mt07",
-      "history": [
-        {"role": "user", "content": "What firmware does the Atlas X200 ship with?"},
-        {"role": "assistant", "content": "It ships with firmware version 4.8.2."}
-      ],
-      "followup": "How often should I update it?",
-      "gold_substring": "updated quarterly"
-    },
-    {
-      "id": "mt08",
-      "history": [
-        {"role": "user", "content": "How do I factory reset the Atlas X200?"},
-        {"role": "assistant", "content": "Hold the reset button for 15 seconds until the LED blinks amber."}
-      ],
-      "followup": "What's the default admin username after that?",
-      "gold_substring": "atlas-admin"
-    },
-    {
-      "id": "mt09",
-      "history": [
-        {"role": "user", "content": "What error code means the fan has failed?"},
-        {"role": "assistant", "content": "E-5500 indicates a fan failure; the device should be serviced immediately."}
-      ],
-      "followup": "How often should I inspect them to avoid that?",
-      "gold_substring": "every 90 days"
-    },
-    {
-      "id": "mt10",
-      "history": [
-        {"role": "user", "content": "How fast does Mission Critical support respond?"},
-        {"role": "assistant", "content": "Mission Critical support responds within 1 hour, 24/7."}
-      ],
-      "followup": "How does that compare to the Priority tier's response time?",
-      "gold_substring": "within 4 hours"
-    }
+    {"id": "mt01", "history": [
+      {"role": "user", "content": "Conveyor CV-02 tripped with F1 at start-up."},
+      {"role": "assistant", "content": "F1 is an overcurrent trip on the SINAMICS V20. On CV-02 it usually means the belt was overloaded at start."}],
+     "followup": "What ramp setting should it have?", "gold_substring": "ramp-up time P1120 is still 5 s"},
+    {"id": "mt02", "history": [
+      {"role": "user", "content": "What is the PMB-200 bracket made of?"},
+      {"role": "assistant", "content": "The standard PMB-200-S is EN8 medium carbon steel; the coastal PMB-200-M is SS304."}],
+     "followup": "How hard is the standard one as supplied?", "gold_substring": "152–207"},
+    {"id": "mt03", "history": [
+      {"role": "user", "content": "The router showed ALARM:9 this morning."},
+      {"role": "assistant", "content": "ALARM:9 on CNC-01 means homing failed because a limit switch was not found."}],
+     "followup": "What did we find the last time it happened?", "gold_substring": "limit switch cable connector cracked"},
+    {"id": "mt04", "history": [
+      {"role": "user", "content": "Tell me about the ELGi EN 11 compressor's intake filters."},
+      {"role": "assistant", "content": "Air enters through a pre filter and then an air filter before the airend."}],
+     "followup": "How small are the particles the second one catches?", "gold_substring": "above 3 microns are filtered off"},
+    {"id": "mt05", "history": [
+      {"role": "user", "content": "Which bearing goes in the pump mounting bracket?"},
+      {"role": "assistant", "content": "One BRG-6205-2RS sealed deep groove ball bearing, 25 x 52 x 15 mm."}],
+     "followup": "What's its static load rating?", "gold_substring": "7.8 kN"},
+    {"id": "mt06", "history": [
+      {"role": "user", "content": "We got A922 on CV-02 again."},
+      {"role": "assistant", "content": "A922 means no load is applied to the inverter: the motor runs but nothing is driven."}],
+     "followup": "What was the root cause in March?", "gold_substring": "Coupling grub screw loose"},
+    {"id": "mt07", "history": [
+      {"role": "user", "content": "What is SS304?"},
+      {"role": "assistant", "content": "SS304 is an 18/8 austenitic stainless steel with good corrosion resistance."}],
+     "followup": "Any tips for machining it?", "gold_substring": "work-hardens quickly"},
+    {"id": "mt08", "history": [
+      {"role": "user", "content": "Who do we call for Siemens drive service?"},
+      {"role": "assistant", "content": "Sahyadri Automation in Bhosari is our Siemens drives service partner."}],
+     "followup": "What's the contract number?", "gold_substring": "SA/AMC/2025/118"},
+    {"id": "mt09", "history": [
+      {"role": "user", "content": "What does Grbl error:22 mean?"},
+      {"role": "assistant", "content": "error:22 means the feed rate has not yet been set or is undefined."}],
+     "followup": "How did we fix it in April?", "gold_substring": "post-processor fixed"},
+    {"id": "mt10", "history": [
+      {"role": "user", "content": "What is the bearing bore tolerance on the PMB-200?"},
+      {"role": "assistant", "content": "The bore is Ø52 H7, i.e. 52.000 to 52.030 mm."}],
+     "followup": "How often do we check it?", "gold_substring": "Every 5th part"}
   ]
 }

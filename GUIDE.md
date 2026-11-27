@@ -169,15 +169,18 @@ At the end of ingest, one more cheap LLM call (`ingestion/docmeta.py`) generates
 ### 4.12 Chat sessions
 `store.ts` restructures chat state from a flat `messages[]` into `sessions: Record<id, ChatSession>` + `activeSessionId`, wrapped in zustand's `persist` middleware writing to `localStorage`. The persisted `partialize` strips the (large, ephemeral) `trace` field and any `streaming: true` flags before saving, and caps sessions/messages to bound storage growth. `SessionsMenu.tsx` in the header exposes new/switch/rename/delete.
 
-### 4.13 GovCon: solicitations + the FAR/DFARS clauses they cite
-Federal solicitations incorporate dozens of clauses **by number only** ("252.204-7012 … Jun 2026"). The clause text isn't in the PDF, so plain RAG over the RFP can't answer "what does that clause require?". Sourcebound now carries a **clause library** and searches the clauses a solicitation cites alongside the solicitation itself.
+### 4.13 Code linking: alarm codes, parts, materials → the document that defines them
+Factory documents point at each other by **code**. An operator asks "CV-02 shows `A922`, what now?", a design spec says "Material: `EN8`", a repair log says "replaced `BRG-6205-2RS`". The explanation lives in *another* file: the drive manual's alarm table, the material datasheet, the bearing datasheet. Plain RAG scoped to the selected file can't reach it, and a meaning-only search barely sees a bare code. `ingestion/codes.py` links them, with no curated library: whatever the company uploads becomes the library.
 
-- **Library build** — `scripts/build_clause_library.py` fetches FAR Part 52 + DFARS Part 252 from the eCFR versioner API (it **rejects requests that don't send `Accept-Encoding: gzip`**), parses `DIV8 TYPE="SECTION"` elements with stdlib `xml.etree`, keeps only real clause numbers (skips `52.101`-style instructions and `[Reserved]`), and stores each clause as `source_type="regulation"` chunks in the same Qdrant collection (956 clauses → 18,557 chunks). Everything is fetched and parsed **before** Qdrant is touched, so a network failure leaves the old library intact. Index: `data/meta/clause_index.json`.
-- **Clause detection at ingest** — `ingestion/clauses.py` runs `(?<![\d.])(52\.\d{3}-\d{1,3}|252\.\d{3}-\d{4})\b` over the text (the look-behind stops `252.204-7012` from also matching as FAR `52.204-70…`), captures a nearby `(MON YYYY)` date, and stores `cited_clauses` / `unresolved_clauses` in the sidecar. Gotcha: `docmeta.generate_meta` *rewrites* the sidecar, so clause fields go through a merge-on-write `update_meta` **after** it.
-- **Scope rule** — clause chunks are searched only when something in scope cites them: selected docs → those docs + their cited clauses; nothing selected → all user docs + clauses cited by any doc. Without this, every unscoped question would drown in ~18k clause chunks. Same predicate in Qdrant (`store._doc_filter`) and BM25 (`store.in_scope`).
-- **Per-source pools + reserved slots** — the first eval showed clause prose filling *every* dense/BM25/rerank slot, so "does the RFP require X, and what does X say?" never saw the RFP's own clause-list row. With clauses in scope, docs and clauses are now searched as separate RRF pools, and the final top-5 keeps at least `source_min_slots=2` chunks from each source.
-- **Back-links** — at ingest, each cited clause also records which of the document's chunks mention it (`cited_clauses[].chunk_ids`). If the top clause in the results has no citing RFP chunk alongside it, `pipeline._add_backlink` fetches that chunk by id and swaps it in for the lowest-scored result (same position, no rank boost). Deterministic: we *know* which row cites the clause, so we don't ask the reranker to guess.
-- **UI** — clause citations show a scale icon and an **Open on eCFR** link; if the RFP cites an older dated version than the library text, the card shows a version note. Doc cards show "Cites N clauses · M linked"; the tooltip lists unresolved numbers (agency **deviation** clauses like `52.240-90/91` aren't codified in eCFR — a real-world finding).
+- **Detection** — one regex finds code-shaped tokens: `SV0401`, `F1`, `A501`, `P1120`, `EN8`, `SS304L`, `BRG-6205-2RS`, `IS 2062`, `ALARM:1`, `error:15`. Keys are normalised (`SV-0401` = `sv0401`, `ALARM:1` = `alarm 1`).
+- **Definition vs mention** (the hard part) — a chunk *defines* a code when a line **starts** with it and goes on to describe it (`F1 Overcurrent • Motor power…`), when the code sits alone on a line with its description on the next (Siemens' PDF tables), when it is a numeric row under an "Alarm/Error code" table header (Grbl's `| 3 | Reset while in motion |` → `ALARM:3`), or when it is in the chunk's heading or the file name (`EN8_Material_Datasheet.md`). Anything else is a **mention**. Two real-world fixes came out of testing on real manuals: (1) a single code-led line in prose ("EN8 shall conform to IS 1570…") was making the *design spec* "define" EN8 and blocking the spec→datasheet link, so a page must define 2+ codes to count as a list; (2) the first 3 hits in page order missed the real parameter list, so pages that define many codes win the 3 definition slots.
+- **Only defined codes link.** `COVID-19`, `M6`, `A4` are code-shaped too, but nobody defines them, so they never pull anything in. No blocklist to maintain.
+- **Stored per doc, resolved per question.** Each sidecar gets `codes: {key: {label, defs: [chunk ids], mentions: [chunk ids]}}`. `resolve_links(question, doc_ids)` reads all sidecars at ask time, so upload order doesn't matter (manual after spec still links). It collects codes **in the question** plus codes **mentioned by the selected docs**, and returns their definition chunks (≤3 per code, ≤12 total) plus back-links (definition → where it's mentioned).
+- **Retrieval** — definition chunks are fetched by id (no search needed: we know exactly which chunks) and added to the rerank pool, even from documents outside the selection, which is the point. `_balance` keeps 2 of the 5 final slots for linked definitions and 2 for ordinary hits. `_add_backlink` brings in where the top linked code is *used*, e.g. the repair-log row for that alarm. The inspector has a **Linked** tab, citations show **Defines A922**, and the doc card shows "Mentions 14 codes · 9 linked".
+- **Ceilings (marked `ponytail:` in code)** — line heuristics on PDF text (a wrapped line that starts with a code reads as a definition), and all sidecars are read per question (fine for hundreds of docs; an in-memory index is the upgrade).
+
+### 4.14 Contextual Retrieval (GUIDE §9 B1, done)
+`ingestion/contextual.py`: before embedding, the free router's small model (`gpt-oss-20b`) writes one sentence per chunk situating it in its document ("Table of CV-02 fault codes (F1, F2, F3, F11, A501, A922) with operator actions…"). `Chunk.search_text()` = context + text is what dense search, BM25 **and** the reranker see; the user only ever sees the original text. Chunks go 12 per call (a 400-page manual is ~84 calls, not 1,000), and every context is cached by (doc name, chunk text) in `data/context_cache.json`, so re-ingesting costs nothing. The eval's cache is committed, which is why CI needs no LLM key. A failed batch just leaves those chunks without context; ingest never fails on it. Toggle: `CONTEXTUAL_RETRIEVAL=false`.
 
 ---
 
@@ -190,7 +193,6 @@ Federal solicitations incorporate dozens of clauses **by number only** ("252.204
 | **Standalone distribution** | Code reached "up" to a repo-root `shared/`; zipping one project would break it. | **Vendored `shared/`** into the project; verified it imports with the repo root hidden. |
 | **Rate limits (429)** | Groq free tier is ~30 RPM / 1K RPD. | Central **backoff + Groq→Gemini fallback** in the router; shrink eval batches rather than switching to paid. |
 | **Windows console crash** | Printing `✓`/`→` crashed on cp1252. | ASCII-safe logs + `PYTHONIOENCODING=utf-8` for scripts. |
-| **Dependency conflict** | RAGAS pulls an older `langchain-core` than the serving stack. | **Split** `requirements.txt` (serving) from `requirements-eval.txt` (offline eval, separate venv). |
 | **`gpt-oss` returned an empty string for the query-rewrite call** | `gpt-oss` models are **reasoning models** — they spend tokens on internal reasoning *before* emitting visible content. A tight `max_tokens=120` (plenty for a short query, we assumed) got entirely consumed by reasoning, so the visible completion was `""`. | Raised the cheap-call budgets to `600`/`800` tokens. Caught by testing the rewrite call directly against the live model rather than trusting the "it looks fine, it's just a query rewrite" assumption. |
 | **Citations silently stopped working with `gpt-oss`** | Some completions came back with fullwidth CJK brackets (`【1】`) instead of ASCII `[1]`, despite the prompt explicitly specifying `[n]` — so the citation-marker regex found nothing and every answer looked ungrounded. | Normalize per-token with `str.translate({"【":"[","】":"]"})` in both the sync and streaming generation paths — safe because each bracket is a single character, so it holds even split across streamed token boundaries. |
 | **Two files with the same name silently overwrote each other** | Uploads were stored on disk by original filename; a second `report.pdf` clobbered the first's bytes while Qdrant kept both (different doc_ids) — a citation could then open the wrong document. | Store files as `{doc_id}.{ext}` (doc_id is a content-hash-based `uuid5`, computed *before* the write) — see §4.8. |
@@ -202,81 +204,51 @@ Federal solicitations incorporate dozens of clauses **by number only** ("252.204
 
 ## 6. Evaluation & results
 
-The eval set is 30 questions ([`backend/eval/dataset.json`](backend/eval/dataset.json)) mixing **exact-match** (codes/IDs), **conceptual/paraphrased**, **conflicting-source**, and **unanswerable** questions over a 3-document corpus. Retrieval metrics need no API key (local embeddings); generation metrics use a free Gemini Flash judge via RAGAS.
+**Factory eval** ([`backend/eval/dataset.json`](backend/eval/dataset.json), [`eval/run_eval.py`](backend/eval/run_eval.py)). Corpus [`eval/factory_docs/`](backend/eval/factory_docs/): the real Siemens SINAMICS V20 operating instructions (404 pages) and ELGi EN 11 compressor manual (both fetched by `eval/fetch_manuals.py`, not committed: copyrighted), the real Grbl v1.1 interface doc (GPLv3, committed), and 10 synthetic documents for a fictional Pune plant written **before** the questions. 38 answerable questions in four types + 6 unanswerable:
 
-**Real run (top-k=5, 256-token chunks):**
+- `code_query`: the question names a code ("What causes A922?"); the answer is where the code is defined.
+- `code_in_doc`: a document is selected and the question asks about a code it only mentions, without naming it ("how strong is this bracket's material?" → the EN8 datasheet).
+- `history`: a code question answered by the plant's own maintenance log.
+- `plain`: no codes.
 
-| Mode | Hit@5 | MRR |
-|------|------:|----:|
-| Dense only (baseline) | 96.2% | 0.756 |
-| Hybrid (dense+BM25, RRF) | 96.2% | 0.772 |
-| **Hybrid + rerank (Sourcebound)** | **100.0%** | **0.894** |
+The corpus is indexed twice (with and without Contextual Retrieval), in separate collections and data dirs. Hit@5 = gold span in a top-5 chunk; MRR over the rank of the first such chunk.
 
-**Where the lift concentrates (MRR by type):**
+| Config | Hit@5 | MRR | code_query | code_in_doc | history | plain |
+|---|---:|---:|---:|---:|---:|---:|
+| Dense only | 42.1% | 0.314 | 3/10 | 0/10 | 5/8 | 8/10 |
+| Hybrid (dense + BM25, RRF) | 47.4% | 0.320 | 3/10 | 0/10 | 8/8 | 7/10 |
+| Hybrid + rerank | 60.5% | 0.496 | 5/10 | 0/10 | 8/8 | 10/10 |
+| + code linking | 92.1% | 0.723 | 10/10 | 7/10 | 8/8 | 10/10 |
+| **+ Contextual Retrieval (Sourcebound)** | **92.1%** | **0.753** | **10/10** | **7/10** | **8/8** | **10/10** |
 
-| Question type | Dense | Hybrid+rerank | Δ |
-|---|---:|---:|---:|
-| Exact-match (codes/IDs) | 0.725 | 0.900 | **+0.175** |
-| Conceptual / paraphrased | 0.743 | 0.875 | +0.132 |
-| Conflicting sources | 1.000 | 1.000 | +0.000 |
+Honest refusal: 6/6. Reading it honestly:
+- BM25 is what rescues exact codes and plant history (history 5/8 → 8/8); the reranker fixes ordering (MRR 0.320 → 0.496).
+- Code linking makes `code_in_doc` possible at all (0/10 → 7/10) and finishes `code_query` (5/10 → 10/10), with no regressions.
+- Contextual Retrieval adds no hits here but ranks them higher (MRR +0.030).
+- The 3 misses point at a log entry by date ("the warning logged on 21 March") without naming its code. The second hop does link A922, but the reranker scores its definition ~0 because the question never says A922. Scoring definitions against "question [code]" was tried and cost 3 other hits, so it was reverted. An LLM hop that reads the log row first is the real fix.
+- The linking heuristics were developed while looking at this eval (the file-name rule and the second hop both came from tracing misses), so treat the numbers as optimistic until a held-out set exists.
 
-The story: dense search ranks the *X100* distractor passage near the correct *X200* one for a bare code like `E-4021`; BM25 + the cross-encoder pull the right chunk to rank 1. That is the entire argument for hybrid retrieval, quantified.
+How the eval drove the design: the first linking version scored 76.3% (code_in_doc 1/10). Tracing showed the EN8 datasheet "defined" EN8 only in chunks whose text repeats "EN8", but its property table doesn't. Fix: a file named after a code defines it with the whole file → 92.1%. A selected maintenance log mentions 17 codes, so "link everything the doc mentions" ran into the cap. It was replaced by the **second hop**: link the codes in the top hits.
 
-Reproduce: `python eval/make_sample_docs.py && python ingest_cli.py eval/sample_docs/*.pdf && python eval/run_eval.py --no-ragas`.
+**CI gate** ([`.github/workflows/eval.yml`](.github/workflows/eval.yml), GUIDE §9 C7): unit tests, fetch the manuals, index both variants, run the eval, and fail the build below 85% Hit@5. No LLM key needed, because contexts come from the committed `eval/context_cache.json`.
 
-**Multi-turn eval** ([`eval/multiturn_dataset.json`](backend/eval/multiturn_dataset.json), `eval/run_multiturn_eval.py`) — 10 short conversations whose follow-ups are deliberately underspecified ("And after that window?"), comparing retrieval on the **raw follow-up** vs the **condensed standalone query** from §4.9:
+**Multi-turn eval** ([`eval/multiturn_dataset.json`](backend/eval/multiturn_dataset.json), `eval/run_multiturn_eval.py`): 10 factory conversations with underspecified follow-ups ("What did we find the last time it happened?"), retrieving on the raw follow-up vs the condensed query (§4.9). Needs an LLM key. Results are written to `eval/results_multiturn.md`.
 
-| Query used | Hit@5 | MRR |
-|------------|------:|----:|
-| Raw follow-up | 70.0% | 0.700 |
-| **Condensed (Sourcebound)** | **90.0%** | **0.900** |
-
-**Lift from condensing: Hit@5 +20 pts, MRR +0.200.** Same structure as the retrieval eval on purpose — this is the "did the feature I added actually help, measured, not asserted" habit applied a second time. Reproduce: `python eval/run_multiturn_eval.py` (needs a Groq/Gemini key for the condense call).
-
-**GovCon eval** ([`eval/govcon_dataset.json`](backend/eval/govcon_dataset.json), `eval/run_govcon_eval.py`) — 3 **real, public** SAM.gov solicitations (Air Force fiber optic cable RFQ, VA pest-control services, Navy lavatory counters; fetched via the official Opportunities API), 24 answerable questions + 6 unanswerable, FAR/DFARS from eCFR 2026-11-19. Combined questions need **both** the RFP span and the clause span in the top-5 (RR = 1 / the worse rank).
-
-| Config | Hit@5 | MRR |
-|---|---:|---:|
-| Solicitation only (no library) | 29.2% | 0.215 |
-| Library, unscoped (all clauses) | 66.7% | 0.397 |
-| **Library scoped to cited clauses (Sourcebound)** | **79.2%** | **0.485** |
-
-| By type (Hit@5 · MRR) | rfp_only | unscoped | scoped |
-|---|---:|---:|---:|
-| clause_only | 0/8 · 0.000 | 7/8 · 0.500 | **8/8 · 0.708** |
-| combined | 0/8 · 0.000 | 3/8 · 0.087 | **5/8 · 0.144** |
-| rfp_only | 7/8 · 0.646 | 6/8 · 0.604 | 6/8 · 0.604 |
-
-Honest refusal: 6/6 unanswerable questions. The honest reading: the library makes clause questions answerable at all (0 → 0.708), scoping beats searching every clause (+0.208 MRR on clause questions), combined questions went 0/8 → 3/8 with per-source slots and → 5/8 with back-links (their MRR stays low because a combined case scores by its *worse* rank and the back-linked row takes a low slot), and adding clause text costs RFP-only questions a little (0.646 → 0.604). Reproduce: `python scripts/build_clause_library.py && python ingest_cli.py eval/govcon_docs/* && python eval/run_govcon_eval.py --refusal`.
+Older evals (generic Atlas sample corpus, GovCon over SAM.gov solicitations) are preserved at git tag `govcon-v1`.
 
 ---
 
-## 7. Deployment (free tier)
+## 7. Deployment
 
-**Why not Render:** its free instance has 512 MB of RAM; torch + bge-large + the reranker need ~3 GB. **Hugging Face Spaces** (Docker SDK, free CPU: 2 vCPU / 16 GB RAM) fits.
+**Not decided yet; the hosted demo comes last.** What's known (Nov 2026):
 
-**What lives where**
+- The backend needs **~5 GB RAM** (measured: the running API's physical footprint is 5.0 GB). bge-reranker-v2-m3 alone is ~2.3 GB in fp32, bge-large ~1.3 GB, torch ~0.5 GB. So 512 MB free tiers (Render, Koyeb) can't run it.
+- **Hugging Face Docker Spaces** have 16 GB on CPU Basic, but in 2026 HF gates Docker/Gradio Spaces behind **PRO ($9/mo)**. With PRO each Space gets its own 16 GB, so one Space per project. [`deploy/hf-space/`](deploy/hf-space/) works as-is on PRO.
+- Free alternatives: Oracle Cloud always-free ARM VM (24 GB; card verification; you run Docker + HTTPS yourself), or the API on your own machine behind a Cloudflare Tunnel (free; up only while the machine is).
+- The hosted demo should be **read-only** (`READ_ONLY=true`: `/ingest` and `DELETE` return 403, the UI hides Upload/Delete) and seeded from `backend/demo_data/` at startup (`app/seed.py`), because free disks are wiped on restart. `scripts/copy_collection.py` copies local vectors to Qdrant Cloud without re-embedding.
+- Frontend: Vercel, root `frontend/`, `VITE_API_BASE` = the API URL, and the API's `CORS_ORIGINS` must include the Vercel URL.
 
-| Piece | Host | Notes |
-|---|---|---|
-| Vectors (clauses + 3 RFPs, ~20k points) | Qdrant Cloud free cluster (1 GB) | ~80 MB of vectors; persistent |
-| API | HF Space, built from [`deploy/hf-space/Dockerfile`](deploy/hf-space/Dockerfile) | Pulls the code from GitHub at build time (HF rejects binary files pushed without Xet/LFS); CPU-only torch; model weights baked in |
-| Sidecars, clause index, original files | Inside the image (`backend/demo_data/`), copied into `data/` at startup | HF free disk is wiped on restart, so they're re-seeded every boot (`app/seed.py`) |
-| Frontend | Vercel, root directory `frontend/` | `VITE_API_BASE=https://<user>-<space>.hf.space` |
-
-**Read-only demo.** The Space sets `READ_ONLY=true`: `/ingest` and `DELETE /documents/{id}` return 403 and the UI hides Upload/Delete. Without it, anyone on the internet could delete the demo documents or fill the 1 GB cluster.
-
-**Steps**
-1. Qdrant Cloud → create a free cluster → put `QDRANT_CLOUD_URL` / `QDRANT_CLOUD_API_KEY` in `.env` → `python scripts/copy_collection.py` (copies vectors as-is; nothing is re-embedded).
-2. Hugging Face → New Space → SDK **Docker**, blank → upload `deploy/hf-space/Dockerfile` and `deploy/hf-space/README.md` → Settings → secrets: `GROQ_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `QDRANT_URL` (the cloud URL), `QDRANT_API_KEY`, `CORS_ORIGINS` (the Vercel URL, set after step 3).
-3. Vercel → import the GitHub repo → root directory `frontend` → env `VITE_API_BASE` = the Space URL → deploy. Then set `CORS_ORIGINS` on the Space and restart it.
-4. After any code change: push to GitHub, then **Factory reboot** the Space so it re-pulls `main`.
-
-**Refreshing the demo data** after re-ingesting locally: `cp backend/data/meta/*.json backend/demo_data/meta/ && cp backend/data/uploads/* backend/demo_data/uploads/`, then re-run `copy_collection.py`.
-
-> Free-tier cold starts: a Space sleeps after ~48 h without traffic; the first request after that pays the restart (no rebuild) + model load (~1 min). The `models_ready` banner already tells users.
-
-> The PDF viewer (`react-pdf`/pdf.js, ~1 MB) is code-split via `React.lazy` — it's absent from the main bundle until a user actually opens a citation, so it costs nothing on first load or on devices that never click one.
+> The PDF viewer (`react-pdf`/pdf.js, ~1 MB) is code-split via `React.lazy`: it's absent from the main bundle until a user opens a citation.
 
 ---
 
@@ -321,7 +293,6 @@ A symptom-driven checklist. Each item: **how to confirm**, then **how to fix**.
 - **`localhost` returns a weird JSON error but `127.0.0.1` works** → `localhost` resolved to IPv6 `::1` and hit a different listener. Use `127.0.0.1` or bind uvicorn to both.
 
 ### Eval / tooling
-- **`ModuleNotFoundError: fpdf` / ragas** → those are **eval** deps. `uv pip install -r requirements-eval.txt` (ideally in a separate `.venv-eval`).
 - **`UnicodeEncodeError: '✓'`** on Windows → set `PYTHONIOENCODING=utf-8` before running scripts.
 - **RAGAS skipped** → no `GEMINI_API_KEY`. Set it, or run `--no-ragas` for retrieval-only metrics.
 

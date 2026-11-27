@@ -1,0 +1,6 @@
+# Contextual Retrieval cache for the app's own uploads (eval has its own, committed)
+data/context_cache.json
+
+# Eval: per-variant data dirs, and the copyrighted manuals fetched by eval/fetch_manuals.py
+eval/.work/
+eval/factory_docs/*.pdf

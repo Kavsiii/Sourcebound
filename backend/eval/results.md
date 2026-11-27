@@ -1,21 +1,16 @@
-# Sourcebound — Evaluation Results
+# Sourcebound: factory eval results
 
-## Retrieval quality (before / after hybrid + rerank)
+38 answerable questions over a small plant's documents (eval/factory_docs); top-k = 5.
+Per-type columns are hits / questions. Reproduce: `python eval/run_eval.py` (see its docstring).
 
-30-question eval set · top-k = 5 · local bge-large embeddings.
+| Config | Hit@5 | MRR | code_query | code_in_doc | history | plain |
+|---|---|---|---|---|---|---|
+| Dense only | 42.1% | 0.314 | 3/10 | 0/10 | 5/8 | 8/10 |
+| Hybrid (dense + BM25, RRF) | 47.4% | 0.320 | 3/10 | 0/10 | 8/8 | 7/10 |
+| Hybrid + rerank | 60.5% | 0.496 | 5/10 | 0/10 | 8/8 | 10/10 |
+| + code linking | 92.1% | 0.723 | 10/10 | 7/10 | 8/8 | 10/10 |
+| + contextual retrieval | 92.1% | 0.753 | 10/10 | 7/10 | 8/8 | 10/10 |
 
-| Mode | Hit@5 | MRR |
-|------|------:|----:|
-| Dense only (baseline) | 96.2% | 0.756 |
-| Hybrid (dense+BM25, RRF) | 100.0% | 0.791 |
-| Hybrid + rerank (Sourcebound) | 100.0% | 0.894 |
+Misses per config: Dense only: c02, c03, c04, c05, c06, c07, c10, d01, d02, d03, d04, d05, d06, d07, d08, d09, d10, h01, h02, h04, p04, p05; Hybrid (dense + BM25, RRF): c01, c03, c04, c05, c06, c07, c10, d01, d02, d03, d04, d05, d06, d07, d08, d09, d10, p04, p05, p08; Hybrid + rerank: c03, c04, c05, c07, c10, d01, d02, d03, d04, d05, d06, d07, d08, d09, d10; + code linking: d08, d09, d10; + contextual retrieval: d08, d09, d10
 
-**Lift from the full pipeline:** Hit@5 +3.8 pts, MRR +0.138 vs the dense-only baseline.
-
-### MRR by question type (where the lift comes from)
-
-| Question type | Dense | Hybrid+rerank | Δ |
-|---------------|------:|--------------:|--:|
-| Conceptual / paraphrased | 0.743 | 0.875 | +0.132 |
-| Conflicting sources | 1.000 | 1.000 | +0.000 |
-| Exact-match (codes/IDs) | 0.725 | 0.900 | +0.175 |
+Honest refusal on unanswerable questions: 6/6.

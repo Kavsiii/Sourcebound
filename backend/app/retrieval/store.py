@@ -19,51 +19,16 @@ from .embeddings import embedding_dim
 @lru_cache(maxsize=1)
 def get_client() -> QdrantClient:
     s = get_settings()
-    return QdrantClient(url=s.qdrant_url, api_key=s.qdrant_api_key or None)
+    # 60 s: the 5 s default timed out upserting a 400-page manual while Qdrant was indexing.
+    return QdrantClient(url=s.qdrant_url, api_key=s.qdrant_api_key or None, timeout=60)
 
 
-REGULATION = "regulation"
-
-
-def _is_regulation() -> qm.FieldCondition:
-    return qm.FieldCondition(key="source_type", match=qm.MatchValue(value=REGULATION))
-
-
-def _ids_filter(doc_ids: list[str]) -> qm.Filter:
+def _doc_filter(doc_ids: list[str] | None) -> qm.Filter | None:
+    if not doc_ids:
+        return None
     return qm.Filter(
-        must=[qm.FieldCondition(key="doc_id", match=qm.MatchAny(any=list(doc_ids)))]
+        must=[qm.FieldCondition(key="doc_id", match=qm.MatchAny(any=doc_ids))]
     )
-
-
-def _doc_filter(
-    doc_ids: list[str] | None, clause_ids: list[str] | None = None
-) -> qm.Filter:
-    """Retrieval scope (see clauses.resolve_scope).
-
-    Selected docs → those docs + their cited clauses. Nothing selected → every
-    non-regulation doc + clauses cited by any doc. Uncited clauses never match.
-    """
-    clause_ids = list(clause_ids or [])
-    if doc_ids:
-        return _ids_filter(list(doc_ids) + clause_ids)
-    not_regulation = qm.Filter(must_not=[_is_regulation()])
-    if not clause_ids:
-        return not_regulation
-    return qm.Filter(
-        should=[
-            not_regulation,
-            qm.FieldCondition(key="doc_id", match=qm.MatchAny(any=clause_ids)),
-        ]
-    )
-
-
-def in_scope(chunk: Chunk, doc_ids: set[str] | None, clause_ids: set[str]) -> bool:
-    """Python mirror of _doc_filter, for BM25's post-scoring filter."""
-    if chunk.doc_id in clause_ids:
-        return True
-    if doc_ids:
-        return chunk.doc_id in doc_ids
-    return chunk.source_type != REGULATION
 
 
 def ensure_collection() -> None:
@@ -85,6 +50,9 @@ def ensure_collection() -> None:
     )
 
 
+UPSERT_BATCH = 256  # Qdrant rejects REST bodies > 32 MB; 1024-dim vectors are ~23 KB each as JSON
+
+
 def upsert_chunks(chunks: list[Chunk], vectors: list[list[float]]) -> None:
     client = get_client()
     name = get_settings().sourcebound_collection
@@ -92,34 +60,12 @@ def upsert_chunks(chunks: list[Chunk], vectors: list[list[float]]) -> None:
         qm.PointStruct(id=c.id, vector=v, payload=c.model_dump())
         for c, v in zip(chunks, vectors)
     ]
-    client.upsert(collection_name=name, points=points, wait=True)
+    for i in range(0, len(points), UPSERT_BATCH):
+        client.upsert(collection_name=name, points=points[i : i + UPSERT_BATCH], wait=True)
 
 
 def _payload_to_chunk(payload: dict) -> Chunk:
     return Chunk(**payload)
-
-
-def dense_search(
-    query_vector: list[float],
-    top_k: int,
-    doc_ids: list[str] | None = None,
-    clause_ids: list[str] | None = None,
-) -> list[RetrievedChunk]:
-    client = get_client()
-    name = get_settings().sourcebound_collection
-    hits = client.query_points(
-        collection_name=name,
-        query=query_vector,
-        limit=top_k,
-        query_filter=_doc_filter(doc_ids, clause_ids),
-        with_payload=True,
-    ).points
-    return [
-        RetrievedChunk(
-            chunk=_payload_to_chunk(h.payload), score=float(h.score), source="dense"
-        )
-        for h in hits
-    ]
 
 
 def get_chunks(chunk_ids: list[str]) -> list[Chunk]:
@@ -136,24 +82,36 @@ def get_chunks(chunk_ids: list[str]) -> list[Chunk]:
     return [by_id[i] for i in chunk_ids if i in by_id]
 
 
-def scroll_all_chunks(
-    doc_ids: list[str] | None = None, *, exclude_regulation: bool = False
-) -> list[Chunk]:
-    """Fetch stored chunks — all of them by default (used to build BM25)."""
+def dense_search(
+    query_vector: list[float], top_k: int, doc_ids: list[str] | None = None
+) -> list[RetrievedChunk]:
     client = get_client()
     name = get_settings().sourcebound_collection
-    if doc_ids:
-        scroll_filter = _ids_filter(doc_ids)
-    elif exclude_regulation:
-        scroll_filter = qm.Filter(must_not=[_is_regulation()])
-    else:
-        scroll_filter = None
+    hits = client.query_points(
+        collection_name=name,
+        query=query_vector,
+        limit=top_k,
+        query_filter=_doc_filter(doc_ids),
+        with_payload=True,
+    ).points
+    return [
+        RetrievedChunk(
+            chunk=_payload_to_chunk(h.payload), score=float(h.score), source="dense"
+        )
+        for h in hits
+    ]
+
+
+def scroll_all_chunks(doc_ids: list[str] | None = None) -> list[Chunk]:
+    """Fetch every stored chunk (optionally filtered) — used to build BM25."""
+    client = get_client()
+    name = get_settings().sourcebound_collection
     out: list[Chunk] = []
     offset = None
     while True:
         records, offset = client.scroll(
             collection_name=name,
-            scroll_filter=scroll_filter,
+            scroll_filter=_doc_filter(doc_ids),
             with_payload=True,
             with_vectors=False,
             limit=256,
@@ -167,8 +125,7 @@ def scroll_all_chunks(
 
 def list_documents() -> list[DocumentInfo]:
     docs: dict[str, DocumentInfo] = {}
-    # The clause library is not a user document: don't list or even scan it.
-    for c in scroll_all_chunks(exclude_regulation=True):
+    for c in scroll_all_chunks():
         info = docs.get(c.doc_id)
         if info is None:
             docs[c.doc_id] = DocumentInfo(
@@ -189,20 +146,7 @@ def delete_document(doc_id: str) -> None:
     name = get_settings().sourcebound_collection
     client.delete(
         collection_name=name,
-        points_selector=qm.FilterSelector(filter=_ids_filter([doc_id])),
-        wait=True,
-    )
-
-
-def delete_regulation() -> None:
-    """Drop the whole clause library (used by the library rebuild script)."""
-    client = get_client()
-    name = get_settings().sourcebound_collection
-    if not client.collection_exists(name):
-        return
-    client.delete(
-        collection_name=name,
-        points_selector=qm.FilterSelector(filter=qm.Filter(must=[_is_regulation()])),
+        points_selector=qm.FilterSelector(filter=_doc_filter([doc_id])),
         wait=True,
     )
 

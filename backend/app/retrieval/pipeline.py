@@ -13,6 +13,7 @@ import time
 from typing import Callable, Literal
 
 from ..config import get_settings
+from ..ingestion.codes import Links, keys_in
 from ..models import Chunk, RetrievalTrace, RetrievedChunk, TraceEntry
 from ..tracing_compat import observe  # thin re-export, keeps imports tidy
 from . import bm25, rerank
@@ -47,50 +48,49 @@ def _rrf_merge(
     return fused
 
 
-def _candidate_lists(
+@observe(name="retrieve")
+def retrieve(
     query: str,
-    qvec: list[float],
-    doc_ids: list[str] | None,
-    clause_ids: list[str] | None,
-) -> tuple[list[list[RetrievedChunk]], list[RetrievedChunk], list[RetrievedChunk]]:
-    """Ranked lists for RRF, plus merged dense / BM25 hits for the trace.
-
-    With FAR/DFARS clauses in scope the user's documents and the clauses are
-    searched as separate pools: thousands of clause chunks would otherwise fill
-    every dense/BM25 slot and the solicitation's own text (often a terse
-    clause-list row) would never reach the reranker.
-    """
+    *,
+    mode: Mode = "hybrid_rerank",
+    top_k: int | None = None,
+    doc_ids: list[str] | None = None,
+    links: Links | None = None,
+) -> list[RetrievedChunk]:
     s = get_settings()
-    doc_dense = dense_search(qvec, s.dense_top_k, doc_ids)
-    doc_bm25 = bm25.bm25_search(query, s.bm25_top_k, doc_ids)
-    if not clause_ids:
-        return [doc_dense, doc_bm25], doc_dense, doc_bm25
-    cl_dense = dense_search(qvec, s.dense_top_k, clause_ids)
-    cl_bm25 = bm25.bm25_search(query, s.bm25_top_k, clause_ids)
+    final_k = top_k or s.final_top_k
 
-    def by_score(hits: list[RetrievedChunk]) -> list[RetrievedChunk]:
-        return sorted(hits, key=lambda r: r.score, reverse=True)
+    if mode == "dense":
+        qvec = embed_query(query)
+        return dense_search(qvec, final_k, doc_ids)
 
-    return (
-        [doc_dense, doc_bm25, cl_dense, cl_bm25],
-        by_score(doc_dense + cl_dense),
-        by_score(doc_bm25 + cl_bm25),
-    )
+    # Gather candidates from both retrievers.
+    qvec = embed_query(query)
+    dense_hits = dense_search(qvec, s.dense_top_k, doc_ids)
+    bm25_hits = bm25.bm25_search(query, s.bm25_top_k, doc_ids)
+    fused = _rrf_merge([dense_hits, bm25_hits], s.rrf_k)
+
+    if mode == "hybrid":
+        return fused[:final_k]
+
+    # Full pipeline: rerank the top fused candidates with the cross-encoder.
+    candidates = fused[: s.rerank_candidates]
+    return _rerank_final(query, candidates, final_k, links)
 
 
 def _balance(
-    ranked: list[RetrievedChunk], k: int, min_each: int
+    ranked: list[RetrievedChunk], k: int, min_each: int, is_linked: Callable[[RetrievedChunk], bool]
 ) -> list[RetrievedChunk]:
-    """Top-k by score, but keep at least ``min_each`` chunks from each source
-    (user documents vs FAR/DFARS clauses) when both are present, so a question
-    like "does the RFP require X, and what does X say?" sees both sides.
+    """Top-k by score, but keep at least ``min_each`` linked definitions and
+    ``min_each`` ordinary hits when both exist, so "the spec says EN8 — how
+    strong is it?" sees both the spec and the EN8 datasheet.
     """
-    docs = [r for r in ranked if r.chunk.source_type != "regulation"]
-    regs = [r for r in ranked if r.chunk.source_type == "regulation"]
+    linked = [r for r in ranked if is_linked(r)]
+    plain = [r for r in ranked if not is_linked(r)]
     min_each = min(min_each, k // 2)
-    if not docs or not regs or min_each == 0:
+    if not linked or not plain or min_each == 0:
         return ranked[:k]
-    picked = docs[:min_each] + regs[:min_each]
+    picked = plain[:min_each] + linked[:min_each]
     seen = {r.chunk.id for r in picked}
     for r in ranked:
         if len(picked) >= k:
@@ -105,22 +105,18 @@ def _balance(
 def _add_backlink(
     picked: list[RetrievedChunk],
     k: int,
-    backlinks: dict[str, list[str]] | None,
+    backlinks: dict[str, list[str]],
     fetch: Callable[[list[str]], list[Chunk]],
 ) -> list[RetrievedChunk]:
-    """Make sure the document row that cites the top clause is in the results.
-
-    A solicitation's evidence for "does it include clause X?" is a terse
-    clause-list row the reranker scores low; we know from ingest exactly which
-    chunk it is, so fetch it deterministically. It takes the slot of the
-    lowest-scored chunk (keeping that position — no rank boost).
+    """Bring in where the top linked code is *used* (e.g. the repair-log entry
+    for that alarm). It takes the lowest-scored slot, keeping that position.
     """
-    top = next((r for r in picked if r.chunk.source_type == "regulation"), None)
-    if top is None or not backlinks:
+    top = next((r for r in picked if r.chunk.id in backlinks), None)
+    if top is None:
         return picked
-    ids = backlinks.get(top.chunk.doc_id) or []
     have = {r.chunk.id for r in picked}
-    if not ids or any(i in have for i in ids):
+    ids = backlinks[top.chunk.id]
+    if any(i in have for i in ids):
         return picked
     found = fetch(ids[:1])
     if not found:
@@ -130,53 +126,37 @@ def _add_backlink(
         out.append(RetrievedChunk(chunk=found[0], score=0.0, source="backlink"))
         return out
     victim = min((r for r in out if r is not top), key=lambda r: r.score)
-    i = out.index(victim)
-    out[i] = RetrievedChunk(chunk=found[0], score=victim.score, source="backlink")
+    out[out.index(victim)] = RetrievedChunk(chunk=found[0], score=victim.score, source="backlink")
     return out
 
 
 def _rerank_final(
-    query: str,
-    candidates: list[RetrievedChunk],
-    final_k: int,
-    clause_ids: list[str] | None,
-    backlinks: dict[str, list[str]] | None = None,
+    query: str, candidates: list[RetrievedChunk], final_k: int, links: Links | None
 ) -> list[RetrievedChunk]:
-    if not clause_ids:
+    if links is None:
         return rerank.rerank(query, candidates, final_k)
-    ranked = rerank.rerank(query, candidates, len(candidates))
-    picked = _balance(ranked, final_k, get_settings().source_min_slots)
-    return _add_backlink(picked, final_k, backlinks, get_chunks)
 
+    def fetch(ids: list[str]) -> list[RetrievedChunk]:
+        have = {r.chunk.id for r in candidates}
+        return [RetrievedChunk(chunk=c, score=0.0, source="linked") for c in get_chunks([i for i in ids if i not in have])]
 
-@observe(name="retrieve")
-def retrieve(
-    query: str,
-    *,
-    mode: Mode = "hybrid_rerank",
-    top_k: int | None = None,
-    doc_ids: list[str] | None = None,
-    clause_ids: list[str] | None = None,
-    backlinks: dict[str, list[str]] | None = None,
-) -> list[RetrievedChunk]:
-    s = get_settings()
-    final_k = top_k or s.final_top_k
-
-    if mode == "dense":
-        qvec = embed_query(query)
-        return dense_search(qvec, final_k, doc_ids, clause_ids)
-
-    # Gather candidates from both retrievers (per source pool when clauses are in scope).
-    qvec = embed_query(query)
-    lists, _, _ = _candidate_lists(query, qvec, doc_ids, clause_ids)
-    fused = _rrf_merge(lists, s.rrf_k)
-
-    if mode == "hybrid":
-        return fused[:final_k]
-
-    # Full pipeline: rerank the top fused candidates with the cross-encoder.
-    candidates = fused[: s.rerank_candidates]
-    return _rerank_final(query, candidates, final_k, clause_ids, backlinks)
+    ranked = rerank.rerank(query, candidates + fetch(links.chunk_ids), len(candidates) + len(links.chunk_ids))
+    # Second hop: codes inside the chunks we're about to answer from ("Material: EN8",
+    # "| 21-Mar | CV-02 | A922 |") pull in where those codes are defined.
+    new = links.add(k for r in ranked[:final_k] for k in keys_in(r.chunk.text))
+    if new:
+        # ponytail: plain-question rerank, so a definition the question never names
+        # ("the warning logged on 21 March" → A922) scores ~0 and misses. Scoring
+        # against "question [code]" was tried and cost 3 other hits (inflated
+        # scores); an LLM hop that reads the hit and asks for the code is the fix.
+        ranked = sorted(ranked + rerank.rerank(query, fetch(new), len(new)), key=lambda r: r.score, reverse=True)
+    if not links.chunk_ids:
+        return ranked[:final_k]
+    linked = set(links.chunk_ids)
+    picked = _balance(ranked, final_k, get_settings().link_min_slots, lambda r: r.chunk.id in linked)
+    for r in picked:
+        r.defines = links.labels.get(r.chunk.id)
+    return _add_backlink(picked, final_k, links.backlinks, get_chunks)
 
 
 def _trace_entries(hits: list[RetrievedChunk], limit: int = 10) -> list[TraceEntry]:
@@ -198,8 +178,7 @@ def retrieve_traced(
     *,
     top_k: int | None = None,
     doc_ids: list[str] | None = None,
-    clause_ids: list[str] | None = None,
-    backlinks: dict[str, list[str]] | None = None,
+    links: Links | None = None,
 ) -> tuple[list[RetrievedChunk], RetrievalTrace]:
     """Full hybrid_rerank pipeline, recording each stage for the UI inspector.
 
@@ -215,18 +194,21 @@ def retrieve_traced(
     timings["embed"] = int((time.perf_counter() - t) * 1000)
 
     t = time.perf_counter()
-    lists, dense_hits, bm25_hits = _candidate_lists(query, qvec, doc_ids, clause_ids)
-    timings["search"] = int((time.perf_counter() - t) * 1000)  # dense + BM25
+    dense_hits = dense_search(qvec, s.dense_top_k, doc_ids)
+    timings["dense"] = int((time.perf_counter() - t) * 1000)
 
     t = time.perf_counter()
-    fused = _rrf_merge(lists, s.rrf_k)
+    bm25_hits = bm25.bm25_search(query, s.bm25_top_k, doc_ids)
+    timings["bm25"] = int((time.perf_counter() - t) * 1000)
+
+    t = time.perf_counter()
+    fused = _rrf_merge([dense_hits, bm25_hits], s.rrf_k)
     timings["fuse"] = int((time.perf_counter() - t) * 1000)
 
     t = time.perf_counter()
-    reranked = _rerank_final(
-        query, fused[: s.rerank_candidates], final_k, clause_ids, backlinks
-    )
+    reranked = _rerank_final(query, fused[: s.rerank_candidates], final_k, links)
     timings["rerank"] = int((time.perf_counter() - t) * 1000)
+    linked_ids = set(links.chunk_ids) if links else set()
 
     trace = RetrievalTrace(
         query_used=query,
@@ -234,6 +216,7 @@ def retrieve_traced(
         bm25=_trace_entries(bm25_hits),
         fused=_trace_entries(fused),
         reranked=_trace_entries(reranked, limit=final_k),
+        linked=_trace_entries([r for r in reranked if r.chunk.id in linked_ids]),
         timings_ms=timings,
     )
     return reranked, trace

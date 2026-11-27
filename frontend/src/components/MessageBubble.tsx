@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { ExternalLink, FileText, Scale, ShieldCheck, ShieldAlert } from "lucide-react";
+import { FileText, ShieldCheck, ShieldAlert } from "lucide-react";
 import { useStore, type ChatMessage } from "@/store";
 import { Card } from "@/components/ui/card";
 import { CitationChip } from "./CitationChip";
@@ -125,38 +125,23 @@ export function MessageBubble({ msg }: { msg: ChatMessage }) {
                 <span className="inline-flex h-4 min-w-4 items-center justify-center rounded bg-primary/15 px-1 text-[10px] font-semibold text-primary">
                   {c.marker}
                 </span>
-                {c.source_type === "regulation" ? (
-                  <Scale className="h-3 w-3 text-muted-foreground" />
-                ) : (
-                  <FileText className="h-3 w-3 text-muted-foreground" />
-                )}
+                <FileText className="h-3 w-3 text-muted-foreground" />
                 <span className="truncate">{c.doc_name}</span>
-                {c.source_type !== "regulation" && (
-                  <span className="text-muted-foreground">
-                    · {c.source_type === "pdf" ? "page" : "part"} {c.page}
-                  </span>
-                )}
-                {c.section && c.source_type !== "regulation" && (
+                <span className="text-muted-foreground">
+                  · {c.source_type === "pdf" ? "page" : "part"} {c.page}
+                </span>
+                {c.section && (
                   <span className="truncate text-muted-foreground">
                     · {c.section}
                   </span>
                 )}
+                {c.defines && (
+                  <span className="ml-auto shrink-0 rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold text-primary">
+                    Defines {c.defines}
+                  </span>
+                )}
               </div>
               <p className="mt-1 text-muted-foreground">{c.snippet}</p>
-              {c.version_note && (
-                <p className="mt-1 text-amber-700 dark:text-amber-400">{c.version_note}</p>
-              )}
-              {c.source_type === "regulation" && c.section && (
-                <a
-                  href={`https://www.ecfr.gov/current/title-48/section-${c.section}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  onClick={(e) => e.stopPropagation()}
-                  className="mt-1 inline-flex items-center gap-1 font-medium text-primary hover:underline"
-                >
-                  Open on eCFR <ExternalLink className="h-3 w-3" />
-                </a>
-              )}
             </div>
           ))}
         </div>

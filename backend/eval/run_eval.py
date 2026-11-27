@@ -1,254 +1,193 @@
-"""Sourcebound evaluation harness.
+"""Factory eval: what each retrieval stage buys on a real plant's documents.
 
-Two layers, deliberately separated by cost:
+Corpus: eval/factory_docs — real Siemens V20 + ELGi EN11 manuals (fetched by
+fetch_manuals.py), real Grbl docs, synthetic plant documents. Questions:
+eval/dataset.json (types: code_query, code_in_doc, history, plain, unanswerable).
 
-1. RETRIEVAL metrics (free, no API key, local embeddings) — run by default.
-   For each question we compare three retrieval modes:
-     * dense          (baseline: dense vectors only)
-     * hybrid         (dense + BM25 fused with RRF)
-     * hybrid_rerank  (full pipeline: fusion + cross-encoder rerank)
-   Metrics:
-     * Hit@5 / Recall : did a retrieved chunk contain the gold answer span?
-     * MRR            : reciprocal rank of the first chunk containing it.
-   This produces the BEFORE/AFTER lift table proving the hybrid+rerank design.
+The corpus is indexed twice, into separate Qdrant collections and data dirs (the
+app's own data is never touched):
+  * plain — chunks as-is
+  * ctx   — Contextual Retrieval: an LLM sentence situating each chunk is
+            prepended before embedding/BM25/rerank (cached in eval/context_cache.json,
+            so re-runs and CI make no LLM calls)
 
-2. GENERATION metrics via RAGAS (faithfulness, answer relevance) using a FREE
-   Gemini Flash judge. Requires GEMINI_API_KEY; skipped with --no-ragas or if
-   the key is absent. Also scores honest-refusal accuracy on unanswerable Qs.
+Configs compared (Hit@5 / MRR on answerable questions):
+  dense → hybrid → hybrid+rerank → + code linking → + contextual retrieval
 
-Usage:
-    # one-time corpus setup (needs Qdrant running: docker compose up -d)
-    python eval/make_sample_docs.py
-    python ingest_cli.py eval/sample_docs/atlas_x200_manual.pdf eval/sample_docs/acmenet_support_policy.pdf
-
-    python eval/run_eval.py                 # retrieval + RAGAS (if key present)
-    python eval/run_eval.py --no-ragas      # retrieval only (fast, free)
+    python eval/fetch_manuals.py            # once: real manuals (not committed)
+    python eval/run_eval.py --ingest        # index both variants (ctx needs an LLM key unless cached)
+    python eval/run_eval.py                 # retrieval metrics → eval/results.md
+    python eval/run_eval.py --refusal       # + honest-refusal check on unanswerable Qs (needs LLM)
+    python eval/run_eval.py --gate 0.85     # exit 1 if the full pipeline's Hit@5 is below 85% (CI)
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import statistics
 import sys
 from pathlib import Path
 
-# Make `app` importable when run from the backend dir.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+EVAL_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(EVAL_DIR.parent))
 
-from app.retrieval.pipeline import retrieve  # noqa: E402
-
-EVAL_DIR = Path(__file__).parent
+DOCS = EVAL_DIR / "factory_docs"
 DATASET = EVAL_DIR / "dataset.json"
 RESULTS = EVAL_DIR / "results.md"
-MODES = ["dense", "hybrid", "hybrid_rerank"]
+WORK = EVAL_DIR / ".work"
 TOP_K = 5
 
-
-def load_cases() -> list[dict]:
-    return json.loads(DATASET.read_text(encoding="utf-8"))["cases"]
-
-
-def _first_hit_rank(chunks, gold: str) -> int | None:
-    """1-based rank of the first chunk containing the gold span, else None."""
-    gold = gold.lower().strip()
-    for i, rc in enumerate(chunks, start=1):
-        if gold and gold in rc.chunk.text.lower():
-            return i
-    return None
+# (label, index variant, retrieval mode, code linking on?)
+CONFIGS = [
+    ("Dense only", "plain", "dense", False),
+    ("Hybrid (dense + BM25, RRF)", "plain", "hybrid", False),
+    ("Hybrid + rerank", "plain", "hybrid_rerank", False),
+    ("+ code linking", "plain", "hybrid_rerank", True),
+    ("+ contextual retrieval", "ctx", "hybrid_rerank", True),
+]
+FULL = CONFIGS[-1][0]
 
 
-def run_retrieval_eval(cases: list[dict]) -> dict:
-    """Compute Hit@5 and MRR per mode over the answerable questions.
+def use_variant(variant: str) -> None:
+    """Point the app's settings at this variant's collection + data dir."""
+    os.environ["SOURCEBOUND_COLLECTION"] = f"sourcebound_eval_{variant}"
+    os.environ["UPLOAD_DIR"] = str(WORK / variant / "uploads")
+    os.environ["CONTEXTUAL_RETRIEVAL"] = "true" if variant == "ctx" else "false"
+    os.environ["CONTEXT_CACHE"] = str(EVAL_DIR / "context_cache.json")
+    from app.config import get_settings
+    from app.retrieval import bm25, store
 
-    Also breaks MRR down by question type, since the value of hybrid + rerank
-    is concentrated in exact-match queries (codes/IDs) where dense embeddings
-    rank near-duplicate distractors highly.
-    """
-    answerable = [c for c in cases if not c.get("unanswerable")]
-    per_mode: dict[str, dict] = {}
-    types = sorted({c["type"] for c in answerable})
+    get_settings.cache_clear()
+    store.get_client.cache_clear()
+    bm25.invalidate()
 
-    for mode in MODES:
-        hits, rrs = 0, []
-        by_type: dict[str, list[float]] = {t: [] for t in types}
-        for case in answerable:
-            chunks = retrieve(case["question"], mode=mode, top_k=TOP_K)
-            rank = _first_hit_rank(chunks, case["gold_substring"])
-            rr = (1.0 / rank) if rank is not None else 0.0
-            rrs.append(rr)
-            by_type[case["type"]].append(rr)
-            if rank is not None:
-                hits += 1
-        n = len(answerable)
-        per_mode[mode] = {
-            "hit_at_5": hits / n,
-            "mrr": statistics.mean(rrs) if rrs else 0.0,
-            "n": n,
-            "mrr_by_type": {t: statistics.mean(v) for t, v in by_type.items() if v},
+
+def doc_paths() -> list[Path]:
+    return sorted(p for p in DOCS.iterdir() if p.suffix.lower() in {".pdf", ".md", ".docx", ".txt"})
+
+
+def ingest(variant: str) -> None:
+    use_variant(variant)
+    from app.service import ingest_file
+
+    for p in doc_paths():
+        info = ingest_file(str(p), p.name, p.read_bytes())
+        print(f"[{variant}] {p.name}: {info.chunks} chunks, codes {info.codes_linked}/{info.codes_mentioned} linked")
+
+
+def doc_id_for(name: str) -> str:
+    from app.ingestion.chunker import new_doc_id
+
+    return new_doc_id(name, (DOCS / name).read_bytes())
+
+
+def check_gold(cases: list[dict]) -> None:
+    """Every gold span must exist somewhere in the indexed corpus, or the case is broken."""
+    from app.retrieval.store import scroll_all_chunks
+
+    texts = [c.text.lower() for c in scroll_all_chunks()]
+    missing = [c["id"] for c in cases if not any(c["gold_substring"].lower() in t for t in texts)]
+    if missing:
+        raise SystemExit(f"gold span not in corpus for: {missing}")
+
+
+def run(cases: list[dict]) -> dict:
+    from app.config import get_settings
+    from app.ingestion import codes
+    from app.retrieval.pipeline import retrieve
+
+    out: dict[str, dict] = {}
+    checked: set[str] = set()
+    for label, variant, mode, linking in CONFIGS:
+        use_variant(variant)
+        if variant not in checked:
+            check_gold(cases)
+            checked.add(variant)
+        per_type: dict[str, list[float]] = {}
+        misses: list[str] = []
+        for case in cases:
+            doc_ids = [doc_id_for(case["doc"])] if case.get("doc") else None
+            links = (
+                codes.resolve_links(case["question"], doc_ids, get_settings().max_linked_chunks)
+                if linking else None
+            )
+            hits = retrieve(case["question"], mode=mode, top_k=TOP_K, doc_ids=doc_ids, links=links)
+            gold = case["gold_substring"].lower()
+            rank = next((i for i, rc in enumerate(hits, 1) if gold in rc.chunk.text.lower()), None)
+            per_type.setdefault(case["type"], []).append(1.0 / rank if rank else 0.0)
+            if not rank:
+                misses.append(case["id"])
+        rrs = [rr for v in per_type.values() for rr in v]
+        out[label] = {
+            "hit": sum(rr > 0 for rr in rrs) / len(rrs),
+            "mrr": statistics.mean(rrs),
+            "hit_by_type": {t: (sum(r > 0 for r in v), len(v)) for t, v in per_type.items()},
+            "misses": misses,
         }
-    return per_mode
+        print(f"{label:30s} Hit@5 {out[label]['hit']:.1%}  MRR {out[label]['mrr']:.3f}  misses {misses}")
+    return out
 
 
-def run_refusal_eval(cases: list[dict]) -> dict:
-    """Check the full RAG answers honest-refuse on unanswerable questions.
-
-    Needs an LLM (uses the shared router). Skipped if generation isn't wired.
-    """
+def run_refusal(cases: list[dict]) -> tuple[int, int]:
+    from app.config import get_settings
     from app.generation.answer import _NOT_FOUND, generate_answer
+    from app.ingestion import codes
+    from app.retrieval.pipeline import retrieve
 
-    unanswerable = [c for c in cases if c.get("unanswerable")]
-    correct = 0
-    details = []
-    for case in unanswerable:
-        chunks = retrieve(case["question"], mode="hybrid_rerank", top_k=TOP_K)
-        resp = generate_answer(case["question"], chunks)
-        refused = (not resp.grounded) or (_NOT_FOUND.lower() in resp.answer.lower())
-        correct += int(refused)
-        details.append({"id": case["id"], "refused": refused, "answer": resp.answer[:120]})
-    return {
-        "refusal_accuracy": correct / len(unanswerable) if unanswerable else 0.0,
-        "n": len(unanswerable),
-        "details": details,
-    }
+    use_variant(CONFIGS[-1][1])
+    ok = 0
+    for case in cases:
+        links = codes.resolve_links(case["question"], None, get_settings().max_linked_chunks)
+        resp = generate_answer(case["question"], retrieve(case["question"], top_k=TOP_K, links=links))
+        refused = (not resp.grounded) or _NOT_FOUND.lower() in resp.answer.lower()
+        ok += refused
+        print(f"  {case['id']} refused={refused}  {resp.answer[:90]!r}")
+    return ok, len(cases)
 
 
-def run_ragas_eval(cases: list[dict]) -> dict | None:
-    """RAGAS faithfulness + answer relevance with a free Gemini Flash judge."""
-    import os
-
-    if not os.getenv("GEMINI_API_KEY") and not os.getenv("GOOGLE_API_KEY"):
-        print("• Skipping RAGAS (no GEMINI_API_KEY/GOOGLE_API_KEY set).")
-        return None
-    try:
-        from datasets import Dataset
-        from langchain_google_genai import (
-            ChatGoogleGenerativeAI,
-            GoogleGenerativeAIEmbeddings,
-        )
-        from ragas import evaluate
-        from ragas.metrics import answer_relevancy, faithfulness
-    except Exception as e:  # pragma: no cover
-        print(f"• Skipping RAGAS (deps not installed: {e}). See requirements-eval.txt")
-        return None
-
-    from app.generation.answer import generate_answer
-
-    answerable = [c for c in cases if not c.get("unanswerable")]
-    rows = {"question": [], "answer": [], "contexts": [], "ground_truth": []}
-    for case in answerable:
-        chunks = retrieve(case["question"], mode="hybrid_rerank", top_k=TOP_K)
-        resp = generate_answer(case["question"], chunks)
-        rows["question"].append(case["question"])
-        rows["answer"].append(resp.answer)
-        rows["contexts"].append([rc.chunk.text for rc in chunks])
-        rows["ground_truth"].append(case["expected_answer"])
-
-    judge = ChatGoogleGenerativeAI(model="gemini-3.5-flash", temperature=0)
-    emb = GoogleGenerativeAIEmbeddings(model="models/gemini-embedding-001")
-    result = evaluate(
-        Dataset.from_dict(rows),
-        metrics=[faithfulness, answer_relevancy],
-        llm=judge,
-        embeddings=emb,
-    )
-    # EvaluationResult isn't reliably dict-like across ragas versions; derive the
-    # aggregate scores from the per-sample dataframe, which is stable.
-    df = result.to_pandas()
-    metric_cols = [c for c in ("faithfulness", "answer_relevancy") if c in df.columns]
-    return {c: float(df[c].mean()) for c in metric_cols}
-
-
-def write_report(retrieval: dict, refusal: dict | None, ragas: dict | None) -> None:
-    lines = ["# Sourcebound — Evaluation Results", ""]
-    lines += [
-        "## Retrieval quality (before / after hybrid + rerank)",
+def write_report(results: dict, types: list[str], n: int, refusal: tuple[int, int] | None) -> None:
+    head = "| Config | Hit@5 | MRR | " + " | ".join(types) + " |"
+    lines = [
+        "# Sourcebound: factory eval results",
         "",
-        f"30-question eval set · top-k = {TOP_K} · local bge-large embeddings.",
+        f"{n} answerable questions over a small plant's documents (eval/factory_docs); top-k = {TOP_K}.",
+        "Per-type columns are hits / questions. Reproduce: `python eval/run_eval.py` (see its docstring).",
         "",
-        "| Mode | Hit@5 | MRR |",
-        "|------|------:|----:|",
+        head,
+        "|" + "---|" * (3 + len(types)),
     ]
-    label = {
-        "dense": "Dense only (baseline)",
-        "hybrid": "Hybrid (dense+BM25, RRF)",
-        "hybrid_rerank": "Hybrid + rerank (Sourcebound)",
-    }
-    for mode in MODES:
-        m = retrieval[mode]
-        lines.append(f"| {label[mode]} | {m['hit_at_5']*100:.1f}% | {m['mrr']:.3f} |")
-
-    base = retrieval["dense"]
-    full = retrieval["hybrid_rerank"]
-    lift_hit = (full["hit_at_5"] - base["hit_at_5"]) * 100
-    lift_mrr = full["mrr"] - base["mrr"]
-    lines += [
-        "",
-        f"**Lift from the full pipeline:** Hit@5 {lift_hit:+.1f} pts, "
-        f"MRR {lift_mrr:+.3f} vs the dense-only baseline.",
-        "",
-        "### MRR by question type (where the lift comes from)",
-        "",
-        "| Question type | Dense | Hybrid+rerank | Δ |",
-        "|---------------|------:|--------------:|--:|",
-    ]
-    type_label = {
-        "exact_match": "Exact-match (codes/IDs)",
-        "conceptual": "Conceptual / paraphrased",
-        "conflict": "Conflicting sources",
-    }
-    for t in sorted(base["mrr_by_type"]):
-        b = base["mrr_by_type"][t]
-        f = full["mrr_by_type"].get(t, 0.0)
-        lines.append(f"| {type_label.get(t, t)} | {b:.3f} | {f:.3f} | {f-b:+.3f} |")
-    lines.append("")
-
-    if refusal is not None:
-        lines += [
-            "## Honest refusal (unanswerable questions)",
-            "",
-            f"Refusal accuracy on {refusal['n']} out-of-corpus questions: "
-            f"**{refusal['refusal_accuracy']*100:.1f}%** "
-            "(higher = the model correctly says “not in the documents”).",
-            "",
-        ]
-
-    if ragas is not None:
-        lines += ["## Generation quality (RAGAS, Gemini Flash judge)", ""]
-        for k, v in ragas.items():
-            lines.append(f"- **{k}**: {v:.3f}")
-        lines.append("")
-
-    RESULTS.write_text("\n".join(lines), encoding="utf-8")
-    print(f"\nWrote {RESULTS}")
-    print("\n".join(lines))
+    for label, r in results.items():
+        cells = [f"{r['hit_by_type'][t][0]}/{r['hit_by_type'][t][1]}" for t in types]
+        lines.append(f"| {label} | {r['hit']:.1%} | {r['mrr']:.3f} | " + " | ".join(cells) + " |")
+    lines += ["", "Misses per config: " + "; ".join(f"{k}: {', '.join(v['misses']) or 'none'}" for k, v in results.items())]
+    if refusal:
+        lines += ["", f"Honest refusal on unanswerable questions: {refusal[0]}/{refusal[1]}."]
+    RESULTS.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"wrote {RESULTS}")
 
 
 def main() -> int:
-    # Windows consoles default to cp1252, which can't print "Δ" etc.
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser()
-    ap.add_argument("--no-ragas", action="store_true", help="skip LLM-judged metrics")
-    ap.add_argument("--no-refusal", action="store_true", help="skip refusal eval (LLM)")
+    ap.add_argument("--ingest", nargs="*", choices=["plain", "ctx"],
+                    help="(re)index the corpus; no value = both variants")
+    ap.add_argument("--refusal", action="store_true", help="also check honest refusal (needs LLM)")
+    ap.add_argument("--gate", type=float, help="fail if the full pipeline's Hit@5 is below this (0-1)")
     args = ap.parse_args()
 
-    cases = load_cases()
-    print(f"Loaded {len(cases)} eval cases.\nRunning retrieval eval across {MODES}…")
-    retrieval = run_retrieval_eval(cases)
-
-    refusal = None if args.no_refusal else _safe(run_refusal_eval, cases, "refusal")
-    ragas = None if args.no_ragas else _safe(run_ragas_eval, cases, "RAGAS")
-
-    write_report(retrieval, refusal, ragas)
+    all_cases = json.loads(DATASET.read_text(encoding="utf-8"))["cases"]
+    cases = [c for c in all_cases if not c.get("unanswerable")]
+    if args.ingest is not None:
+        for variant in args.ingest or ("plain", "ctx"):
+            ingest(variant)
+    results = run(cases)
+    refusal = run_refusal([c for c in all_cases if c.get("unanswerable")]) if args.refusal else None
+    types = [t for t in ("code_query", "code_in_doc", "history", "plain") if t in results[FULL]["hit_by_type"]]
+    write_report(results, types, len(cases), refusal)
+    if args.gate is not None and results[FULL]["hit"] < args.gate:
+        print(f"GATE FAILED: {FULL} Hit@5 {results[FULL]['hit']:.1%} < {args.gate:.0%}")
+        return 1
     return 0
-
-
-def _safe(fn, cases, name):
-    try:
-        return fn(cases)
-    except Exception as e:
-        print(f"• {name} eval skipped ({type(e).__name__}: {e}).")
-        return None
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Seed bundled demo data (sidecars, clause index, original files) at startup.
+"""Seed bundled demo data (sidecars, original files) at startup.
 
 Hosted demos (HF Spaces free tier) have no persistent disk: Qdrant Cloud keeps
 the vectors, but data/meta and data/uploads vanish on every restart. The image

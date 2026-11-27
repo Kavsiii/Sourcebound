@@ -35,17 +35,13 @@ class _Bm25Cache:
 
     def _rebuild_locked(self) -> None:
         self._chunks = store.scroll_all_chunks()
-        corpus = [_tokenize(c.text) for c in self._chunks]
+        corpus = [_tokenize(c.search_text()) for c in self._chunks]
         # BM25Okapi needs a non-empty corpus; guard the empty case.
         self._bm25 = BM25Okapi(corpus) if corpus else None
         self._dirty = False
 
     def search(
-        self,
-        query: str,
-        top_k: int,
-        doc_ids: list[str] | None = None,
-        clause_ids: list[str] | None = None,
+        self, query: str, top_k: int, doc_ids: list[str] | None = None
     ) -> list[RetrievedChunk]:
         with self._lock:
             if self._dirty or self._bm25 is None:
@@ -60,11 +56,10 @@ class _Bm25Cache:
         )
         results: list[RetrievedChunk] = []
         allowed = set(doc_ids) if doc_ids else None
-        cited = set(clause_ids or [])
         for chunk, score in ranked:
             if score <= 0:
                 continue
-            if not store.in_scope(chunk, allowed, cited):
+            if allowed and chunk.doc_id not in allowed:
                 continue
             results.append(
                 RetrievedChunk(chunk=chunk, score=float(score), source="bm25")
@@ -82,9 +77,6 @@ def invalidate() -> None:
 
 
 def bm25_search(
-    query: str,
-    top_k: int,
-    doc_ids: list[str] | None = None,
-    clause_ids: list[str] | None = None,
+    query: str, top_k: int, doc_ids: list[str] | None = None
 ) -> list[RetrievedChunk]:
-    return _cache.search(query, top_k, doc_ids, clause_ids)
+    return _cache.search(query, top_k, doc_ids)

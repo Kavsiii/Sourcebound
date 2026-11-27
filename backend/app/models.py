@@ -17,7 +17,15 @@ class Chunk(BaseModel):
     text: str
     section: str | None = Field(None, description="Nearest heading, if detected.")
     token_count: int = 0
-    source_type: str = Field("pdf", description="pdf | docx | text | regulation")
+    source_type: str = Field("pdf", description="pdf | docx | text")
+    context: str | None = Field(
+        None, description="Contextual Retrieval: LLM sentence situating the chunk in "
+        "its document, prepended for embedding/BM25/rerank (not shown to the user)."
+    )
+
+    def search_text(self) -> str:
+        """What retrieval sees: the context sentence (if any) + the chunk text."""
+        return f"{self.context}\n\n{self.text}" if self.context else self.text
 
 
 class Citation(BaseModel):
@@ -31,16 +39,16 @@ class Citation(BaseModel):
     snippet: str = Field(..., description="Short supporting excerpt from the chunk.")
     score: float = Field(0.0, description="Reranker relevance score.")
     source_type: str = Field("pdf", description="Gates the PDF viewer in the UI.")
-    version_note: str | None = Field(
-        None, description="Set when the solicitation cites a different clause date "
-        "than the library's current eCFR text."
+    defines: str | None = Field(
+        None, description="Code this source was linked in to explain, e.g. 'ALARM:1'."
     )
 
 
 class RetrievedChunk(BaseModel):
     chunk: Chunk
     score: float
-    source: str = Field("hybrid", description="dense | bm25 | hybrid (post-fusion).")
+    source: str = Field("hybrid", description="dense | bm25 | hybrid | linked | backlink.")
+    defines: str | None = Field(None, description="Set when code linking pulled this chunk in.")
 
 
 class DocumentInfo(BaseModel):
@@ -51,14 +59,8 @@ class DocumentInfo(BaseModel):
     source_type: str = "pdf"
     summary: str | None = None
     suggested_questions: list[str] = Field(default_factory=list)
-    cited_clauses: list[dict] = Field(
-        default_factory=list,
-        description="FAR/DFARS clauses this doc cites that exist in the library: "
-        "{clause, doc_id, title, cited_date}.",
-    )
-    unresolved_clauses: list[str] = Field(
-        default_factory=list, description="Cited clause numbers not in the library."
-    )
+    codes_mentioned: int = Field(0, description="Distinct codes this doc mentions.")
+    codes_linked: int = Field(0, description="...of which some uploaded doc defines.")
 
 
 class IngestResponse(BaseModel):
@@ -109,6 +111,9 @@ class RetrievalTrace(BaseModel):
     bm25: list[TraceEntry]
     fused: list[TraceEntry]
     reranked: list[TraceEntry]
+    linked: list[TraceEntry] = Field(
+        default_factory=list, description="Definition chunks pulled in by code linking."
+    )
     timings_ms: dict[str, int] = Field(default_factory=dict)
 
 

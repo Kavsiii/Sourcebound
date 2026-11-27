@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from ..config import get_settings
 from ..generation.answer import _collect_citations, generate_answer, stream_answer
 from ..generation.rewrite import condense_question
-from ..ingestion import docmeta
+from ..ingestion import clauses, docmeta
 from ..ingestion.chunker import new_doc_id
 from ..ingestion.loader import SUPPORTED_EXTENSIONS
 from ..models import (
@@ -120,6 +120,8 @@ def documents() -> list[DocumentInfo]:
         if meta:
             d.summary = meta.get("summary")
             d.suggested_questions = meta.get("questions") or []
+            d.cited_clauses = meta.get("cited_clauses") or []
+            d.unresolved_clauses = meta.get("unresolved_clauses") or []
     return docs
 
 
@@ -160,24 +162,33 @@ def document_file(doc_id: str) -> FileResponse:
     raise HTTPException(404, "Original file is no longer available on the server.")
 
 
+def _retrieve_scoped(req: AskRequest, search_query: str, scope: clauses.Scope):
+    """Hybrid+rerank over the selected docs plus the FAR/DFARS clauses they cite."""
+    if req.include_trace:
+        return retrieve_traced(
+            search_query, top_k=req.top_k,
+            doc_ids=scope.doc_ids, clause_ids=scope.clause_ids,
+        )
+    chunks = retrieve(
+        search_query, mode="hybrid_rerank", top_k=req.top_k,
+        doc_ids=scope.doc_ids, clause_ids=scope.clause_ids,
+    )
+    return chunks, None
+
+
 @app.post("/ask", response_model=AnswerResponse)
 def ask(req: AskRequest) -> AnswerResponse:
     t0 = time.perf_counter()
     # Follow-ups are condensed into a standalone query before retrieval;
     # first turns (no history) skip the extra LLM call entirely.
     search_query, rewritten = condense_question(req.question, req.history)
-    if req.include_trace:
-        chunks, trace = retrieve_traced(
-            search_query, top_k=req.top_k, doc_ids=req.doc_ids
-        )
+    scope = clauses.resolve_scope(req.doc_ids)
+    chunks, trace = _retrieve_scoped(req, search_query, scope)
+    if trace is not None:
         trace.rewritten = rewritten
-    else:
-        chunks = retrieve(
-            search_query, mode="hybrid_rerank", top_k=req.top_k, doc_ids=req.doc_ids
-        )
-        trace = None
     t1 = time.perf_counter()
     resp = generate_answer(req.question, chunks, req.history)
+    clauses.annotate_versions(resp.citations, scope.cited_dates, clauses.load_clause_index())
     t2 = time.perf_counter()
     resp.retrieval_ms = int((t1 - t0) * 1000)
     resp.generation_ms = int((t2 - t1) * 1000)
@@ -190,16 +201,10 @@ def ask(req: AskRequest) -> AnswerResponse:
 def ask_stream(req: AskRequest) -> StreamingResponse:
     """Server-Sent Events: meta + sources (+ trace) first, then answer tokens."""
     search_query, rewritten = condense_question(req.question, req.history)
-    if req.include_trace:
-        chunks, trace = retrieve_traced(
-            search_query, top_k=req.top_k, doc_ids=req.doc_ids
-        )
+    scope = clauses.resolve_scope(req.doc_ids)
+    chunks, trace = _retrieve_scoped(req, search_query, scope)
+    if trace is not None:
         trace.rewritten = rewritten
-    else:
-        chunks = retrieve(
-            search_query, mode="hybrid_rerank", top_k=req.top_k, doc_ids=req.doc_ids
-        )
-        trace = None
 
     def event_gen():
         # Tell the UI what was actually searched (follow-up rewriting).
@@ -231,6 +236,7 @@ def ask_stream(req: AskRequest) -> StreamingResponse:
 
         answer = "".join(buffer)
         citations, grounded = _collect_citations(answer, chunks)
+        clauses.annotate_versions(citations, scope.cited_dates, clauses.load_clause_index())
         payload = {
             "grounded": grounded,
             "citations": [c.model_dump() for c in citations],

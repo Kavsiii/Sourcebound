@@ -182,3 +182,19 @@ def test_no_version_note_when_equal_missing_or_not_regulation():
     clauses.annotate_versions([missing], {}, _INDEX)
     clauses.annotate_versions([pdf], {"52.204-21": "NOV 2016"}, _INDEX)
     assert same.version_note is None and missing.version_note is None and pdf.version_note is None
+
+
+# --- source labels in the prompt ----------------------------------------
+
+def test_build_context_labels_documents_and_clauses():
+    from app.generation.answer import build_context
+    from app.models import Chunk, RetrievedChunk
+
+    rfp = Chunk(id="a", doc_id="rfp", doc_name="RFP.pdf", page=12, chunk_index=0,
+                text="Offerors shall comply with 52.204-21.", source_type="pdf")
+    far = Chunk(id="b", doc_id="D21", doc_name="FAR 52.204-21 Basic Safeguarding", page=1,
+                chunk_index=0, text="(a) Definitions.", section="52.204-21",
+                source_type="regulation")
+    ctx = build_context([RetrievedChunk(chunk=rfp, score=1), RetrievedChunk(chunk=far, score=1)])
+    assert "[1] (Document: RFP.pdf, page 12)" in ctx
+    assert "[2] (Clause: FAR 52.204-21 Basic Safeguarding)" in ctx

@@ -32,6 +32,15 @@ practice-of-law risk, scattered PDF-only data with conflicting old↔new section
 mappings, and PII-laden notices (DPDP Act) for the eval set. Revisit after GovCon v1;
 the same architecture applies.
 
+Also considered (2026-11-27): **India citizen paperwork navigator** (lost-certificate
+police report → affidavit → duplicate from board; passport renewal; Form 16 / old vs
+new regime). Real gap: official bots (Passport Seva, Kar Saathi, Samadhan Didi) each
+cover one agency, none chains a multi-agency journey. Deferred because of: MeitY/DIC
+tender (Nov 2026) for a horizontal AI citizen-services platform, near-zero consumer
+willingness to pay for information, per-state × per-board rule variation that makes it
+a content-ops business, and commodity regime calculators (Form 16 → Form 130 rename
+from TY 2026-27 is only a temporary hook). Best as a narrow one-state portfolio demo.
+
 ## 2. Scope
 
 **In scope (v1):**

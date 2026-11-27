@@ -29,7 +29,7 @@ upload ─► load pages ─► chunk (~256 tok) ─► Contextual Retrieval: 1 
                                           ─► bge-large embed ─► Qdrant
                                           ─► code index: which chunks DEFINE / MENTION each code
 
-question ─► codes in question + codes mentioned by selected docs ─► their definition chunks ─┐
+question ─► codes in question + codes in the top hits ─► their definition chunks ────────────┐
          ─► dense (bge-large) + BM25 ─► RRF ─► top 20 ───────────────────────────────────────┴► bge-reranker-v2-m3
          ─► top 5 (2 slots kept for linked definitions) + back-link to where the code is used ─► LLM answer with [n] citations
 ```
@@ -39,7 +39,7 @@ question ─► codes in question + codes mentioned by selected docs ─► thei
 - **Contextual Retrieval** ([`app/ingestion/contextual.py`](backend/app/ingestion/contextual.py)). A cheap model writes one sentence situating each chunk ("Table of CV-02 fault codes with operator actions…"), batched 12 chunks per call and cached.
 - **Honest refusal**, follow-up condensing for multi-turn chat, a "How this answer was found" inspector (dense / BM25 / RRF / rerank / linked), and per-document summaries.
 
-Stack: FastAPI · Qdrant · sentence-transformers (bge-large-en-v1.5, bge-reranker-v2-m3, local CPU) · rank-bm25 · LiteLLM router (Groq gpt-oss → Gemini Flash fallback) · React + Vite + shadcn/ui · pdf.js.
+Stack: FastAPI · Qdrant · sentence-transformers (bge-large-en-v1.5, bge-reranker-v2-m3, local CPU) · rank-bm25 · LiteLLM router (Groq gpt-oss → Gemini Flash → Gemini Flash Lite fallback) · React + Vite + shadcn/ui · pdf.js.
 
 ## Run locally
 
@@ -48,9 +48,10 @@ Needs Docker, Python 3.11, Node 20, about 5 GB free RAM, and a free Groq key (Ge
 ```bash
 cp .env.example .env                       # add GROQ_API_KEY (and GEMINI_API_KEY)
 docker compose up -d                       # Qdrant
-cd backend && uv venv && uv pip install -r requirements-dev.txt
+cd backend && uv venv && source .venv/bin/activate && uv pip install -r requirements-dev.txt
 uvicorn app.api.main:app --reload          # http://localhost:8000
-cd ../frontend && npm install && npm run dev   # http://localhost:5173
+# in a second terminal:
+cd frontend && npm install && npm run dev  # http://localhost:5173
 ```
 
 Reproduce the eval:
@@ -63,4 +64,12 @@ python eval/run_eval.py --refusal          # + honest-refusal check (needs an LL
 python eval/run_multiturn_eval.py          # follow-up condensing: raw vs condensed query
 ```
 
-Deep dive (architecture, the hard parts, debugging, interview notes): [`GUIDE.md`](GUIDE.md).
+## Docs
+
+Product and technical docs live in [`docs/`](docs/):
+
+- [`docs/PRD.md`](docs/PRD.md): what it does, feature by feature, and what is out of scope.
+- [`docs/TRD.md`](docs/TRD.md): what it is built on, how it is hosted, and decisions still open.
+- [`docs/APP_FLOW.md`](docs/APP_FLOW.md): every screen and click, including what happens when something fails.
+
+**Rule:** any change that adds or changes a feature updates the relevant `docs/` file in the same commit or PR. A change whose docs are out of date is not done.

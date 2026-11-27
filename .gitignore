@@ -11,6 +11,7 @@ __pycache__/
 # Node
 node_modules/
 dist/
+*.tsbuildinfo
 
 # Runtime data (uploaded docs + generated metadata)
 backend/data/uploads/
@@ -20,3 +21,4 @@ backend/data/meta/
 .DS_Store
 .vscode/
 
+Archieved/

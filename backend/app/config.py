@@ -38,7 +38,7 @@ class Settings(BaseSettings):
     # ~256-token chunks (CLAUDE spec suggested ~400). Smaller chunks gave more
     # precise page citations and finer retrieval granularity on our corpus; for
     # very large documents 400+ trades some precision for a smaller index. See
-    # the README "Decisions & trade-offs" section. Tunable via CHUNK_TOKENS.
+    # docs/TRD.md. Tunable via CHUNK_TOKENS.
     chunk_tokens: int = 256
     chunk_overlap_ratio: float = 0.15
 

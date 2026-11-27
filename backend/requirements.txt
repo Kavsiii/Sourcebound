@@ -1,6 +1,5 @@
-# Sourcebound backend RUNTIME deps (serving). Eval deps live in requirements-eval.txt
-# (RAGAS pulls an older langchain-core that conflicts with the rest, so we keep
-# the two environments separate — eval is an offline job, not part of serving).
+# Sourcebound backend RUNTIME deps (serving). The eval scripts (eval/) run on these
+# too; requirements-dev.txt adds the test runner.
 # Pins below are the verified floor (2026-06-22); installing newer is fine.
 fastapi>=0.138.0
 uvicorn[standard]>=0.49.0

@@ -27,7 +27,7 @@ RUN python -c "from sentence_transformers import SentenceTransformer, CrossEncod
 # App code + the vendored shared router/tracing (both local to this folder).
 COPY app ./app
 COPY shared ./shared
-# Demo sidecars/clause index/original files, seeded into data/ at startup.
+# Demo sidecars + original files, seeded into data/ at startup (see app/seed.py).
 COPY demo_data ./demo_data
 
 EXPOSE 8000

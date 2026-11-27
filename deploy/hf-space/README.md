@@ -10,9 +10,10 @@ pinned: false
 
 # Sourcebound API (read-only demo)
 
-FastAPI backend for [Sourcebound](https://github.com/Kavsiii/Sourcebound): hybrid
-retrieval (bge-large + BM25 + RRF + bge-reranker) over three public SAM.gov
-solicitations and the FAR/DFARS clauses they cite.
+FastAPI backend for [Sourcebound](https://github.com/Kavsiii/Sourcebound), a factory
+knowledge copilot: hybrid retrieval (bge-large + BM25 + RRF + bge-reranker) plus code
+linking over a plant's manuals, specs, datasheets, SOPs and maintenance logs, with
+page-level citations.
 
 Built from the GitHub repo by this Space's Dockerfile. Vectors live in Qdrant
 Cloud; uploads and deletes are disabled (`READ_ONLY=true`).

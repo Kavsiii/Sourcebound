@@ -1,0 +1,43 @@
+{
+  "description": "GovCon retrieval eval over 3 real, public SAM.gov solicitations (downloaded 2026-11-27 via the official Opportunities API resourceLinks). gold_substrings are verbatim (case-insensitive) spans; combined cases need both the solicitation span and the FAR/DFARS clause span in the top-5.",
+  "sources": [
+    {"doc": "rfp_a.pdf", "solicitation": "FA302027Q0002", "agency": "Dept of the Air Force (82 CONS, Sheppard AFB)", "title": "Fiber Optic Cables for Sheppard AFB", "notice_id": "44d9a09a86d0442eb29943b895b0bfb0", "url": "https://sam.gov/opp/44d9a09a86d0442eb29943b895b0bfb0/view"},
+    {"doc": "rfp_b.docx", "solicitation": "36C78627Q0036", "agency": "Dept of Veterans Affairs (National Cemetery Administration)", "title": "Pest Control Services for Fort Bliss National Cemetery", "notice_id": "8d642186e629403c81811a776d436e6b", "url": "https://sam.gov/opp/8d642186e629403c81811a776d436e6b/view"},
+    {"doc": "rfp_c.pdf", "solicitation": "N0040627Q0020", "agency": "Dept of the Navy (NAVSUP FLC Puget Sound)", "title": "Lavatory Counter", "notice_id": "b9f04cacd4fa40c48f8157b9c7985eb6", "url": "https://sam.gov/opp/b9f04cacd4fa40c48f8157b9c7985eb6/view"}
+  ],
+  "cases": [
+    {"id": "a-rfp-1", "type": "rfp_only", "doc": "rfp_a.pdf", "question": "When are quotes due for the Sheppard AFB fiber optic cable solicitation?", "gold_substrings": ["04 dec 2026 04:00 pm"]},
+    {"id": "a-rfp-2", "type": "rfp_only", "doc": "rfp_a.pdf", "question": "What NAICS code is assigned to this cable buy?", "gold_substrings": ["(naics): 335921"]},
+    {"id": "a-rfp-3", "type": "rfp_only", "doc": "rfp_a.pdf", "question": "Who is the ombudsman I can contact about concerns with this acquisition?", "gold_substrings": ["mr. juan martinez, deputy director"]},
+    {"id": "b-rfp-1", "type": "rfp_only", "doc": "rfp_b.docx", "question": "When and where is the site visit for the Fort Bliss pest control contract?", "gold_substrings": ["december 1st, 2026, 10am-2pm"]},
+    {"id": "b-rfp-2", "type": "rfp_only", "doc": "rfp_b.docx", "question": "What NAICS code applies to the pest control services?", "gold_substrings": ["561710 - exterminating and pest control services"]},
+    {"id": "b-rfp-3", "type": "rfp_only", "doc": "rfp_b.docx", "question": "What license must anyone applying pesticides hold?", "gold_substrings": ["commercial pesticide applicator certificate/license"]},
+    {"id": "c-rfp-1", "type": "rfp_only", "doc": "rfp_c.pdf", "question": "Where will the lavatory counters be inspected and accepted?", "gold_substrings": ["yokosuka 238-0041 japan"]},
+    {"id": "c-rfp-2", "type": "rfp_only", "doc": "rfp_c.pdf", "question": "What packaging standard must deliveries follow?", "gold_substrings": ["astm-d-3951"]},
+
+    {"id": "a-clause-1", "type": "clause_only", "doc": "rfp_a.pdf", "question": "What concentration of hexavalent chromium does DFARS 252.223-7008 prohibit in deliverables?", "gold_substrings": ["greater than 0.1 percent by weight"]},
+    {"id": "a-clause-2", "type": "clause_only", "doc": "rfp_a.pdf", "question": "Under FAR 52.232-40, how quickly must accelerated payments be passed to small business subcontractors?", "gold_substrings": ["within 15 days after receipt of accelerated payments"]},
+    {"id": "a-clause-3", "type": "clause_only", "doc": "rfp_a.pdf", "question": "Under the fast payment clause 52.213-1, when does title to the supplies pass to the Government?", "gold_substrings": ["title to the supplies passes to the government upon delivery to"]},
+    {"id": "b-clause-1", "type": "clause_only", "doc": "rfp_b.docx", "question": "How much paid sick leave must employees earn under FAR 52.222-62?", "gold_substrings": ["1 hour of paid sick leave for every 30 hours worked"]},
+    {"id": "b-clause-2", "type": "clause_only", "doc": "rfp_b.docx", "question": "Under the Disputes clause 52.233-1, what counts as a claim?", "gold_substrings": ["a written demand or written assertion by one of the contracting parties"]},
+    {"id": "b-clause-3", "type": "clause_only", "doc": "rfp_b.docx", "question": "Under FAR 52.222-41, who is a service employee?", "gold_substrings": ["service employee means any person engaged in the performance of this contract"]},
+    {"id": "c-clause-1", "type": "clause_only", "doc": "rfp_c.pdf", "question": "When does an offeror have to be registered in SAM under FAR 52.204-7?", "gold_substrings": ["registered in sam when submitting an offer or quotation"]},
+    {"id": "c-clause-2", "type": "clause_only", "doc": "rfp_c.pdf", "question": "Which contracts does the small business set-aside clause 52.219-6 apply to?", "gold_substrings": ["totally set aside for small business concerns"]},
+
+    {"id": "a-comb-1", "type": "combined", "doc": "rfp_a.pdf", "question": "Does this solicitation include the DFARS cyber incident reporting clause, and how fast must a cyber incident be reported?", "gold_substrings": ["252.204-7012 safeguarding covered defense information and cyber incident reporting (deviation", "rapidly report means within 72 hours of discovery"]},
+    {"id": "a-comb-2", "type": "combined", "doc": "rfp_a.pdf", "question": "Is delivery F.o.b. destination, and what does that mean for who pays shipping?", "gold_substrings": ["effective date 52.247-34 f.o.b.", "free of expense to the government, on board the carrier's conveyance"]},
+    {"id": "a-comb-3", "type": "combined", "doc": "rfp_a.pdf", "question": "Does the solicitation incorporate the export-controlled items clause, and which regulations define export-controlled items?", "gold_substrings": ["252.225-7048 export-controlled items. jun 2013", "international traffic in arms regulations (itar)"]},
+    {"id": "b-comb-1", "type": "combined", "doc": "rfp_b.docx", "question": "What type of contract is planned, and how will the Government evaluate the option years when comparing offers?", "gold_substrings": ["firm-fixed-price, indefinite quantity contract", "adding the total price for all options to the total price for the basic requirement"]},
+    {"id": "b-comb-2", "type": "combined", "doc": "rfp_b.docx", "question": "Does the Service Contract Labor Standards clause apply here, and who does it treat as a service employee?", "gold_substrings": ["service contract labor standards (deviation)", "service employee means any person engaged in the performance of this contract"]},
+    {"id": "b-comb-3", "type": "combined", "doc": "rfp_b.docx", "question": "Does this contract include paid sick leave requirements, and how much leave do workers accrue?", "gold_substrings": ["paid sick leave under executive order 13706 (deviation)", "1 hour of paid sick leave for every 30 hours worked"]},
+    {"id": "c-comb-1", "type": "combined", "doc": "rfp_c.pdf", "question": "Will the Navy use SPRS for this lavatory counter buy, and what does SPRS retrieve to build risk assessments?", "gold_substrings": ["252.204-7024 notice on the use of the supplier performance risk system. mar 2023", "sprs retrieves item, price, quality, delivery, and contractor information"]},
+    {"id": "c-comb-2", "type": "combined", "doc": "rfp_c.pdf", "question": "Is this a small business set-aside, and what happens to offers from firms that are not small?", "gold_substrings": ["100% small business set-aside requirement", "offers received from concerns that are not small business concerns shall be considered nonresponsive"]},
+
+    {"id": "a-none-1", "type": "unanswerable", "doc": "rfp_a.pdf", "unanswerable": true, "question": "What price did the incumbent pay for fiber optic cable at Sheppard AFB last year?", "gold_substrings": []},
+    {"id": "a-none-2", "type": "unanswerable", "doc": "rfp_a.pdf", "unanswerable": true, "question": "How many quotes did the Air Force receive on its previous cable solicitation?", "gold_substrings": []},
+    {"id": "b-none-1", "type": "unanswerable", "doc": "rfp_b.docx", "unanswerable": true, "question": "Which company currently holds the Fort Bliss National Cemetery pest control contract?", "gold_substrings": []},
+    {"id": "b-none-2", "type": "unanswerable", "doc": "rfp_b.docx", "unanswerable": true, "question": "What is the cemetery's annual landscaping budget?", "gold_substrings": []},
+    {"id": "c-none-1", "type": "unanswerable", "doc": "rfp_c.pdf", "unanswerable": true, "question": "What is the Navy's budget for these lavatory counters?", "gold_substrings": []},
+    {"id": "c-none-2", "type": "unanswerable", "doc": "rfp_c.pdf", "unanswerable": true, "question": "Which ship will the lavatory counters be installed on?", "gold_substrings": []}
+  ]
+}

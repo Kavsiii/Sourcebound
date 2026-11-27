@@ -54,18 +54,19 @@ def retrieve(
     mode: Mode = "hybrid_rerank",
     top_k: int | None = None,
     doc_ids: list[str] | None = None,
+    clause_ids: list[str] | None = None,
 ) -> list[RetrievedChunk]:
     s = get_settings()
     final_k = top_k or s.final_top_k
 
     if mode == "dense":
         qvec = embed_query(query)
-        return dense_search(qvec, final_k, doc_ids)
+        return dense_search(qvec, final_k, doc_ids, clause_ids)
 
     # Gather candidates from both retrievers.
     qvec = embed_query(query)
-    dense_hits = dense_search(qvec, s.dense_top_k, doc_ids)
-    bm25_hits = bm25.bm25_search(query, s.bm25_top_k, doc_ids)
+    dense_hits = dense_search(qvec, s.dense_top_k, doc_ids, clause_ids)
+    bm25_hits = bm25.bm25_search(query, s.bm25_top_k, doc_ids, clause_ids)
     fused = _rrf_merge([dense_hits, bm25_hits], s.rrf_k)
 
     if mode == "hybrid":
@@ -95,6 +96,7 @@ def retrieve_traced(
     *,
     top_k: int | None = None,
     doc_ids: list[str] | None = None,
+    clause_ids: list[str] | None = None,
 ) -> tuple[list[RetrievedChunk], RetrievalTrace]:
     """Full hybrid_rerank pipeline, recording each stage for the UI inspector.
 
@@ -110,11 +112,11 @@ def retrieve_traced(
     timings["embed"] = int((time.perf_counter() - t) * 1000)
 
     t = time.perf_counter()
-    dense_hits = dense_search(qvec, s.dense_top_k, doc_ids)
+    dense_hits = dense_search(qvec, s.dense_top_k, doc_ids, clause_ids)
     timings["dense"] = int((time.perf_counter() - t) * 1000)
 
     t = time.perf_counter()
-    bm25_hits = bm25.bm25_search(query, s.bm25_top_k, doc_ids)
+    bm25_hits = bm25.bm25_search(query, s.bm25_top_k, doc_ids, clause_ids)
     timings["bm25"] = int((time.perf_counter() - t) * 1000)
 
     t = time.perf_counter()

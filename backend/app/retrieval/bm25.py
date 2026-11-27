@@ -41,7 +41,11 @@ class _Bm25Cache:
         self._dirty = False
 
     def search(
-        self, query: str, top_k: int, doc_ids: list[str] | None = None
+        self,
+        query: str,
+        top_k: int,
+        doc_ids: list[str] | None = None,
+        clause_ids: list[str] | None = None,
     ) -> list[RetrievedChunk]:
         with self._lock:
             if self._dirty or self._bm25 is None:
@@ -56,10 +60,11 @@ class _Bm25Cache:
         )
         results: list[RetrievedChunk] = []
         allowed = set(doc_ids) if doc_ids else None
+        cited = set(clause_ids or [])
         for chunk, score in ranked:
             if score <= 0:
                 continue
-            if allowed and chunk.doc_id not in allowed:
+            if not store.in_scope(chunk, allowed, cited):
                 continue
             results.append(
                 RetrievedChunk(chunk=chunk, score=float(score), source="bm25")
@@ -77,6 +82,9 @@ def invalidate() -> None:
 
 
 def bm25_search(
-    query: str, top_k: int, doc_ids: list[str] | None = None
+    query: str,
+    top_k: int,
+    doc_ids: list[str] | None = None,
+    clause_ids: list[str] | None = None,
 ) -> list[RetrievedChunk]:
-    return _cache.search(query, top_k, doc_ids)
+    return _cache.search(query, top_k, doc_ids, clause_ids)

@@ -121,6 +121,7 @@ export interface Health {
   qdrant_ok: boolean;
   indexed_chunks: number;
   models_ready: boolean;
+  read_only?: boolean;
 }
 
 export async function health(): Promise<Health> {

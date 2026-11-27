@@ -253,12 +253,28 @@ Honest refusal: 6/6 unanswerable questions. The honest reading: the library make
 
 ## 7. Deployment (free tier)
 
-- **Vector store:** Qdrant Cloud free tier (1 GB). Set `QDRANT_URL` + `QDRANT_API_KEY`.
-- **Backend:** Render or Hugging Face Spaces using [`backend/Dockerfile`](backend/Dockerfile) (self-contained — `docker build -t sourcebound-api .` from `backend/`). The image pre-downloads the models at build time so deploys only pay the in-memory load, not a download.
-- **Frontend:** Vercel. Set `VITE_API_BASE` to the deployed backend URL; the backend's `CORS_ORIGINS` must include the Vercel domain.
-- **Tracing:** point `LANGFUSE_*` at Langfuse cloud; every call shows up with latency/cost.
+**Why not Render:** its free instance has 512 MB of RAM; torch + bge-large + the reranker need ~3 GB. **Hugging Face Spaces** (Docker SDK, free CPU: 2 vCPU / 16 GB RAM) fits.
 
-> Free-tier cold starts: Render free dynos sleep; the first request after sleep pays the startup + warm-up. The `models_ready` banner already communicates this to users.
+**What lives where**
+
+| Piece | Host | Notes |
+|---|---|---|
+| Vectors (clauses + 3 RFPs, ~20k points) | Qdrant Cloud free cluster (1 GB) | ~80 MB of vectors; persistent |
+| API | HF Space, built from [`deploy/hf-space/Dockerfile`](deploy/hf-space/Dockerfile) | Pulls the code from GitHub at build time (HF rejects binary files pushed without Xet/LFS); CPU-only torch; model weights baked in |
+| Sidecars, clause index, original files | Inside the image (`backend/demo_data/`), copied into `data/` at startup | HF free disk is wiped on restart, so they're re-seeded every boot (`app/seed.py`) |
+| Frontend | Vercel, root directory `frontend/` | `VITE_API_BASE=https://<user>-<space>.hf.space` |
+
+**Read-only demo.** The Space sets `READ_ONLY=true`: `/ingest` and `DELETE /documents/{id}` return 403 and the UI hides Upload/Delete. Without it, anyone on the internet could delete the demo documents or fill the 1 GB cluster.
+
+**Steps**
+1. Qdrant Cloud → create a free cluster → put `QDRANT_CLOUD_URL` / `QDRANT_CLOUD_API_KEY` in `.env` → `python scripts/copy_collection.py` (copies vectors as-is; nothing is re-embedded).
+2. Hugging Face → New Space → SDK **Docker**, blank → upload `deploy/hf-space/Dockerfile` and `deploy/hf-space/README.md` → Settings → secrets: `GROQ_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `QDRANT_URL` (the cloud URL), `QDRANT_API_KEY`, `CORS_ORIGINS` (the Vercel URL, set after step 3).
+3. Vercel → import the GitHub repo → root directory `frontend` → env `VITE_API_BASE` = the Space URL → deploy. Then set `CORS_ORIGINS` on the Space and restart it.
+4. After any code change: push to GitHub, then **Factory reboot** the Space so it re-pulls `main`.
+
+**Refreshing the demo data** after re-ingesting locally: `cp backend/data/meta/*.json backend/demo_data/meta/ && cp backend/data/uploads/* backend/demo_data/uploads/`, then re-run `copy_collection.py`.
+
+> Free-tier cold starts: a Space sleeps after ~48 h without traffic; the first request after that pays the restart (no rebuild) + model load (~1 min). The `models_ready` banner already tells users.
 
 > The PDF viewer (`react-pdf`/pdf.js, ~1 MB) is code-split via `React.lazy` — it's absent from the main bundle until a user actually opens a citation, so it costs nothing on first load or on devices that never click one.
 

@@ -24,6 +24,7 @@ from ..models import (
 )
 from ..retrieval import store
 from ..retrieval.pipeline import retrieve, retrieve_traced
+from ..seed import DEMO_DIR, seed_demo_data
 from ..service import ingest_file, remove_document
 from ..tracing_compat import flush
 from ..warmup import is_ready, start_warmup
@@ -33,6 +34,8 @@ settings = get_settings()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Restore bundled demo sidecars/files (hosts without persistent disk).
+    seed_demo_data(DEMO_DIR, settings.upload_dir.parent)
     # Preload the embedding + reranker models in the background so the first
     # user query doesn't pay the cold-load cost. /health exposes readiness.
     start_warmup()
@@ -68,11 +71,18 @@ def health() -> dict:
         "indexed_chunks": count,
         # False during the one-time model warm-up after server start.
         "models_ready": is_ready(),
+        "read_only": settings.read_only,
     }
+
+
+def _require_writable() -> None:
+    if settings.read_only:
+        raise HTTPException(403, "This demo is read-only: uploads and deletes are disabled.")
 
 
 @app.post("/ingest", response_model=IngestResponse)
 async def ingest(files: list[UploadFile] = File(...)) -> IngestResponse:
+    _require_writable()
     if not files:
         raise HTTPException(400, "No files uploaded.")
     docs: list[DocumentInfo] = []
@@ -127,6 +137,7 @@ def documents() -> list[DocumentInfo]:
 
 @app.delete("/documents/{doc_id}")
 def delete_document(doc_id: str) -> dict:
+    _require_writable()
     remove_document(doc_id)
     return {"deleted": doc_id}
 

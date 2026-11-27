@@ -4,6 +4,7 @@ import { FileText, FileType2, FileCode2, Scale, Trash2, Files } from "lucide-rea
 import { toast } from "sonner";
 import {
   deleteDocument,
+  health,
   listDocuments,
   type DocumentInfo,
   type SourceType,
@@ -45,6 +46,9 @@ export function DocumentsPanel() {
     queryKey: ["documents"],
     queryFn: listDocuments,
   });
+  // Shares the header's ["health"] query; public demos run read-only.
+  const { data: status } = useQuery({ queryKey: ["health"], queryFn: health });
+  const readOnly = status?.read_only ?? false;
 
   const remove = useMutation({
     mutationFn: deleteDocument,
@@ -71,7 +75,14 @@ export function DocumentsPanel() {
         )}
       </div>
 
-      <UploadDropzone />
+      {readOnly ? (
+        <p className="mx-3 my-3 rounded-md border border-dashed border-border px-3 py-2 text-xs text-muted-foreground">
+          Read-only demo: three real SAM.gov solicitations are preloaded. Select
+          one and ask about it.
+        </p>
+      ) : (
+        <UploadDropzone />
+      )}
 
       <div className="scroll-thin flex-1 overflow-y-auto px-2 pb-4">
         {isLoading && (
@@ -150,16 +161,18 @@ export function DocumentsPanel() {
                       })()}
                     </div>
                   </div>
-                  <button
-                    title="Delete"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setToDelete(d);
-                    }}
-                    className="opacity-0 transition-opacity group-hover:opacity-100"
-                  >
-                    <Trash2 className="h-4 w-4 text-muted-foreground hover:text-destructive" />
-                  </button>
+                  {!readOnly && (
+                    <button
+                      title="Delete"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setToDelete(d);
+                      }}
+                      className="opacity-0 transition-opacity group-hover:opacity-100"
+                    >
+                      <Trash2 className="h-4 w-4 text-muted-foreground hover:text-destructive" />
+                    </button>
+                  )}
                 </div>
               </li>
             );

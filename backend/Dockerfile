@@ -1,4 +1,5 @@
-# Sourcebound backend — self-contained image (deploys to Render / HF Spaces, free tier).
+# Sourcebound backend — self-contained image for local/self-hosted runs.
+# For the free hosted demo use deploy/hf-space/Dockerfile (HF Spaces, 16 GB RAM).
 #
 # Build from THIS backend directory (everything it needs is vendored here):
 #   docker build -t sourcebound-api .
@@ -26,6 +27,8 @@ RUN python -c "from sentence_transformers import SentenceTransformer, CrossEncod
 # App code + the vendored shared router/tracing (both local to this folder).
 COPY app ./app
 COPY shared ./shared
+# Demo sidecars/clause index/original files, seeded into data/ at startup.
+COPY demo_data ./demo_data
 
 EXPOSE 8000
 CMD ["uvicorn", "app.api.main:app", "--host", "0.0.0.0", "--port", "8000"]

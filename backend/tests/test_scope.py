@@ -48,3 +48,29 @@ def test_doc_filter_unscoped_with_clauses_uses_should():
     not_reg, cited = f.should
     assert isinstance(not_reg, qm.Filter) and not_reg.must_not[0].key == "source_type"
     assert cited.match.any == ["D21"]
+
+
+# --- per-source slot reservation ----------------------------------------
+
+def _rc(doc_id, score, source_type="pdf"):
+    from app.models import RetrievedChunk
+    return RetrievedChunk(chunk=_chunk(doc_id, source_type), score=score)
+
+
+def test_balance_reserves_slots_for_each_source():
+    from app.retrieval.pipeline import _balance
+    ranked = [_rc(f"c{i}", 10 - i, "regulation") for i in range(6)] + [_rc("d1", 2), _rc("d2", 1)]
+    out = _balance(ranked, 5, 2)
+    assert [r.chunk.doc_id for r in out] == ["c0", "c1", "c2", "d1", "d2"]
+
+
+def test_balance_single_source_is_plain_top_k():
+    from app.retrieval.pipeline import _balance
+    ranked = [_rc(f"d{i}", 10 - i) for i in range(8)]
+    assert [r.chunk.doc_id for r in _balance(ranked, 5, 2)] == ["d0", "d1", "d2", "d3", "d4"]
+
+
+def test_balance_small_k_caps_reservation():
+    from app.retrieval.pipeline import _balance
+    ranked = [_rc("c0", 9, "regulation"), _rc("c1", 8, "regulation"), _rc("d0", 1)]
+    assert [r.chunk.doc_id for r in _balance(ranked, 1, 2)] == ["c0"]

@@ -5,15 +5,15 @@
 | Config | Hit@5 | MRR |
 |---|---:|---:|
 | Solicitation only (no library) | 29.2% | 0.215 |
-| Library, unscoped (all clauses) | 54.2% | 0.399 |
-| **Library scoped to cited clauses (Sourcebound)** | 58.3% | 0.444 |
+| Library, unscoped (all clauses) | 62.5% | 0.389 |
+| **Library scoped to cited clauses (Sourcebound)** | 70.8% | 0.469 |
 
 ### MRR by question type
 
 | Type | rfp_only | library_unscoped | library_scoped |
 |---|---:|---:|---:|
-| clause_only | 0.000 | 0.594 | 0.729 |
-| combined | 0.000 | 0.000 | 0.000 |
+| clause_only | 0.000 | 0.500 | 0.708 |
+| combined | 0.000 | 0.062 | 0.094 |
 | rfp_only | 0.646 | 0.604 | 0.604 |
 
 **Honest refusal:** 100% of 6 unanswerable questions.

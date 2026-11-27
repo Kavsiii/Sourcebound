@@ -48,6 +48,9 @@ class Settings(BaseSettings):
     rrf_k: int = 60                     # RRF damping constant
     final_top_k: int = 5                # after reranking
     rerank_candidates: int = 20         # how many fused candidates to rerank
+    # With FAR/DFARS clauses in scope: final slots kept for EACH source (user
+    # docs vs clauses) so "does the RFP require X and what does X say?" sees both.
+    source_min_slots: int = 2
 
     # --- API ---
     sourcebound_api_port: int = 8000

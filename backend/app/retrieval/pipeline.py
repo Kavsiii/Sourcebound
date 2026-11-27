@@ -47,6 +47,70 @@ def _rrf_merge(
     return fused
 
 
+def _candidate_lists(
+    query: str,
+    qvec: list[float],
+    doc_ids: list[str] | None,
+    clause_ids: list[str] | None,
+) -> tuple[list[list[RetrievedChunk]], list[RetrievedChunk], list[RetrievedChunk]]:
+    """Ranked lists for RRF, plus merged dense / BM25 hits for the trace.
+
+    With FAR/DFARS clauses in scope the user's documents and the clauses are
+    searched as separate pools: thousands of clause chunks would otherwise fill
+    every dense/BM25 slot and the solicitation's own text (often a terse
+    clause-list row) would never reach the reranker.
+    """
+    s = get_settings()
+    doc_dense = dense_search(qvec, s.dense_top_k, doc_ids)
+    doc_bm25 = bm25.bm25_search(query, s.bm25_top_k, doc_ids)
+    if not clause_ids:
+        return [doc_dense, doc_bm25], doc_dense, doc_bm25
+    cl_dense = dense_search(qvec, s.dense_top_k, clause_ids)
+    cl_bm25 = bm25.bm25_search(query, s.bm25_top_k, clause_ids)
+
+    def by_score(hits: list[RetrievedChunk]) -> list[RetrievedChunk]:
+        return sorted(hits, key=lambda r: r.score, reverse=True)
+
+    return (
+        [doc_dense, doc_bm25, cl_dense, cl_bm25],
+        by_score(doc_dense + cl_dense),
+        by_score(doc_bm25 + cl_bm25),
+    )
+
+
+def _balance(
+    ranked: list[RetrievedChunk], k: int, min_each: int
+) -> list[RetrievedChunk]:
+    """Top-k by score, but keep at least ``min_each`` chunks from each source
+    (user documents vs FAR/DFARS clauses) when both are present, so a question
+    like "does the RFP require X, and what does X say?" sees both sides.
+    """
+    docs = [r for r in ranked if r.chunk.source_type != "regulation"]
+    regs = [r for r in ranked if r.chunk.source_type == "regulation"]
+    min_each = min(min_each, k // 2)
+    if not docs or not regs or min_each == 0:
+        return ranked[:k]
+    picked = docs[:min_each] + regs[:min_each]
+    seen = {r.chunk.id for r in picked}
+    for r in ranked:
+        if len(picked) >= k:
+            break
+        if r.chunk.id not in seen:
+            picked.append(r)
+            seen.add(r.chunk.id)
+    picked.sort(key=lambda r: r.score, reverse=True)
+    return picked
+
+
+def _rerank_final(
+    query: str, candidates: list[RetrievedChunk], final_k: int, clause_ids: list[str] | None
+) -> list[RetrievedChunk]:
+    if not clause_ids:
+        return rerank.rerank(query, candidates, final_k)
+    ranked = rerank.rerank(query, candidates, len(candidates))
+    return _balance(ranked, final_k, get_settings().source_min_slots)
+
+
 @observe(name="retrieve")
 def retrieve(
     query: str,
@@ -63,18 +127,17 @@ def retrieve(
         qvec = embed_query(query)
         return dense_search(qvec, final_k, doc_ids, clause_ids)
 
-    # Gather candidates from both retrievers.
+    # Gather candidates from both retrievers (per source pool when clauses are in scope).
     qvec = embed_query(query)
-    dense_hits = dense_search(qvec, s.dense_top_k, doc_ids, clause_ids)
-    bm25_hits = bm25.bm25_search(query, s.bm25_top_k, doc_ids, clause_ids)
-    fused = _rrf_merge([dense_hits, bm25_hits], s.rrf_k)
+    lists, _, _ = _candidate_lists(query, qvec, doc_ids, clause_ids)
+    fused = _rrf_merge(lists, s.rrf_k)
 
     if mode == "hybrid":
         return fused[:final_k]
 
     # Full pipeline: rerank the top fused candidates with the cross-encoder.
     candidates = fused[: s.rerank_candidates]
-    return rerank.rerank(query, candidates, final_k)
+    return _rerank_final(query, candidates, final_k, clause_ids)
 
 
 def _trace_entries(hits: list[RetrievedChunk], limit: int = 10) -> list[TraceEntry]:
@@ -112,19 +175,15 @@ def retrieve_traced(
     timings["embed"] = int((time.perf_counter() - t) * 1000)
 
     t = time.perf_counter()
-    dense_hits = dense_search(qvec, s.dense_top_k, doc_ids, clause_ids)
-    timings["dense"] = int((time.perf_counter() - t) * 1000)
+    lists, dense_hits, bm25_hits = _candidate_lists(query, qvec, doc_ids, clause_ids)
+    timings["search"] = int((time.perf_counter() - t) * 1000)  # dense + BM25
 
     t = time.perf_counter()
-    bm25_hits = bm25.bm25_search(query, s.bm25_top_k, doc_ids, clause_ids)
-    timings["bm25"] = int((time.perf_counter() - t) * 1000)
-
-    t = time.perf_counter()
-    fused = _rrf_merge([dense_hits, bm25_hits], s.rrf_k)
+    fused = _rrf_merge(lists, s.rrf_k)
     timings["fuse"] = int((time.perf_counter() - t) * 1000)
 
     t = time.perf_counter()
-    reranked = rerank.rerank(query, fused[: s.rerank_candidates], final_k)
+    reranked = _rerank_final(query, fused[: s.rerank_candidates], final_k, clause_ids)
     timings["rerank"] = int((time.perf_counter() - t) * 1000)
 
     trace = RetrievalTrace(

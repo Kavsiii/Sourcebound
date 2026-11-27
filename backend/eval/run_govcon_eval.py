@@ -125,7 +125,7 @@ def write_report(res: dict, refusal: dict | None, ecfr_date: str, n_docs: int) -
         ]
     lines += [
         "", "Reproduce: `python scripts/build_clause_library.py && "
-        "python ingest_cli.py eval/govcon_docs/*.pdf && python eval/run_govcon_eval.py`",
+        "python ingest_cli.py eval/govcon_docs/* && python eval/run_govcon_eval.py`",
     ]
     RESULTS.write_text("\n".join(lines) + "\n", encoding="utf-8")
 

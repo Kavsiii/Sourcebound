@@ -18,4 +18,4 @@
 
 **Honest refusal:** 100% of 6 unanswerable questions.
 
-Reproduce: `python scripts/build_clause_library.py && python ingest_cli.py eval/govcon_docs/*.pdf && python eval/run_govcon_eval.py`
+Reproduce: `python scripts/build_clause_library.py && python ingest_cli.py eval/govcon_docs/* && python eval/run_govcon_eval.py`

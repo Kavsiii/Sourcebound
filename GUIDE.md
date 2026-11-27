@@ -169,6 +169,15 @@ At the end of ingest, one more cheap LLM call (`ingestion/docmeta.py`) generates
 ### 4.12 Chat sessions
 `store.ts` restructures chat state from a flat `messages[]` into `sessions: Record<id, ChatSession>` + `activeSessionId`, wrapped in zustand's `persist` middleware writing to `localStorage`. The persisted `partialize` strips the (large, ephemeral) `trace` field and any `streaming: true` flags before saving, and caps sessions/messages to bound storage growth. `SessionsMenu.tsx` in the header exposes new/switch/rename/delete.
 
+### 4.13 GovCon: solicitations + the FAR/DFARS clauses they cite
+Federal solicitations incorporate dozens of clauses **by number only** ("252.204-7012 … Jun 2026"). The clause text isn't in the PDF, so plain RAG over the RFP can't answer "what does that clause require?". Sourcebound now carries a **clause library** and searches the clauses a solicitation cites alongside the solicitation itself.
+
+- **Library build** — `scripts/build_clause_library.py` fetches FAR Part 52 + DFARS Part 252 from the eCFR versioner API (it **rejects requests that don't send `Accept-Encoding: gzip`**), parses `DIV8 TYPE="SECTION"` elements with stdlib `xml.etree`, keeps only real clause numbers (skips `52.101`-style instructions and `[Reserved]`), and stores each clause as `source_type="regulation"` chunks in the same Qdrant collection (956 clauses → 18,557 chunks). Everything is fetched and parsed **before** Qdrant is touched, so a network failure leaves the old library intact. Index: `data/meta/clause_index.json`.
+- **Clause detection at ingest** — `ingestion/clauses.py` runs `(?<![\d.])(52\.\d{3}-\d{1,3}|252\.\d{3}-\d{4})\b` over the text (the look-behind stops `252.204-7012` from also matching as FAR `52.204-70…`), captures a nearby `(MON YYYY)` date, and stores `cited_clauses` / `unresolved_clauses` in the sidecar. Gotcha: `docmeta.generate_meta` *rewrites* the sidecar, so clause fields go through a merge-on-write `update_meta` **after** it.
+- **Scope rule** — clause chunks are searched only when something in scope cites them: selected docs → those docs + their cited clauses; nothing selected → all user docs + clauses cited by any doc. Without this, every unscoped question would drown in ~18k clause chunks. Same predicate in Qdrant (`store._doc_filter`) and BM25 (`store.in_scope`).
+- **Per-source pools + reserved slots** — the first eval showed clause prose filling *every* dense/BM25/rerank slot, so "does the RFP require X, and what does X say?" never saw the RFP's own clause-list row. With clauses in scope, docs and clauses are now searched as separate RRF pools, and the final top-5 keeps at least `source_min_slots=2` chunks from each source.
+- **UI** — clause citations show a scale icon and an **Open on eCFR** link; if the RFP cites an older dated version than the library text, the card shows a version note. Doc cards show "Cites N clauses · M linked"; the tooltip lists unresolved numbers (agency **deviation** clauses like `52.240-90/91` aren't codified in eCFR — a real-world finding).
+
 ---
 
 ## 5. The hard parts & how we solved them
@@ -222,6 +231,22 @@ Reproduce: `python eval/make_sample_docs.py && python ingest_cli.py eval/sample_
 | **Condensed (Sourcebound)** | **90.0%** | **0.900** |
 
 **Lift from condensing: Hit@5 +20 pts, MRR +0.200.** Same structure as the retrieval eval on purpose — this is the "did the feature I added actually help, measured, not asserted" habit applied a second time. Reproduce: `python eval/run_multiturn_eval.py` (needs a Groq/Gemini key for the condense call).
+
+**GovCon eval** ([`eval/govcon_dataset.json`](backend/eval/govcon_dataset.json), `eval/run_govcon_eval.py`) — 3 **real, public** SAM.gov solicitations (Air Force fiber optic cable RFQ, VA pest-control services, Navy lavatory counters; fetched via the official Opportunities API), 24 answerable questions + 6 unanswerable, FAR/DFARS from eCFR 2026-11-19. Combined questions need **both** the RFP span and the clause span in the top-5 (RR = 1 / the worse rank).
+
+| Config | Hit@5 | MRR |
+|---|---:|---:|
+| Solicitation only (no library) | 29.2% | 0.215 |
+| Library, unscoped (all clauses) | 62.5% | 0.389 |
+| **Library scoped to cited clauses (Sourcebound)** | **70.8%** | **0.469** |
+
+| MRR by type | rfp_only | unscoped | scoped |
+|---|---:|---:|---:|
+| clause_only | 0.000 | 0.500 | **0.708** |
+| combined | 0.000 | 0.062 | 0.094 |
+| rfp_only | 0.646 | 0.604 | 0.604 |
+
+Honest refusal: 6/6 unanswerable questions. The honest reading: the library makes clause questions answerable at all (0 → 0.708), scoping beats searching every clause (+0.208 MRR on clause questions), combined questions are still weak (the RFP's evidence is a terse clause-list row; gold spans are strict), and adding clause text costs RFP-only questions a little (0.646 → 0.604). Reproduce: `python scripts/build_clause_library.py && python ingest_cli.py eval/govcon_docs/* && python eval/run_govcon_eval.py --refusal`.
 
 ---
 
